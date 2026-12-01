@@ -33,6 +33,7 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 	s.deviceRoutes(mux)
 	s.uploadRoutes(mux)
 	s.searchRoutes(mux)
+	s.shareRoutes(mux)
 }
 
 // FileJSON is the API representation of a file or directory.

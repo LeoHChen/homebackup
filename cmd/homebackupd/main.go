@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/LeoHChen/homebackup/internal/api"
 	"github.com/LeoHChen/homebackup/internal/catalog"
+	"github.com/LeoHChen/homebackup/internal/cfaccess"
 	"github.com/LeoHChen/homebackup/internal/config"
 	"github.com/LeoHChen/homebackup/internal/discovery"
 	"github.com/LeoHChen/homebackup/internal/engine"
@@ -166,6 +168,21 @@ func run() error {
 		return runIndex(ctx, searchAPI.Indexer, log)
 	}
 
+	// Shared albums: the key that signs PIN cookies is kept so that a
+	// restart does not ask every viewer for the PIN again.
+	shareKey, err := loadOrCreateKey(filepath.Join(st.StateDir(), "share.key"))
+	if err != nil {
+		return fmt.Errorf("share key: %w", err)
+	}
+	sharing := &api.Sharing{Key: shareKey}
+	if sh := cfg.Sharing; sh != nil {
+		sharing.PublicURL = sh.PublicURL
+		if a := sh.Access; a != nil {
+			sharing.Access = &cfaccess.Verifier{TeamDomain: a.TeamDomain, Audiences: a.Audiences}
+			log.Info("shared albums can be limited by e-mail", "team", a.TeamDomain)
+		}
+	}
+
 	started := time.Now().UTC()
 	hostname, _ := os.Hostname()
 	hostname = strings.TrimSuffix(hostname, ".local")
@@ -182,6 +199,7 @@ func run() error {
 		Engine:          eng,
 		Thumbs:          thumbGen,
 		Search:          searchAPI,
+		Sharing:         sharing,
 		UI:              web.Handler(),
 		Status: func() api.Status {
 			s := api.Status{
@@ -316,6 +334,18 @@ func runIndex(ctx context.Context, ix *search.Indexer, log *slog.Logger) error {
 			return nil
 		}
 	}
+}
+
+// loadOrCreateKey reads a 32-byte secret, creating it on first use.
+func loadOrCreateKey(path string) ([]byte, error) {
+	if b, err := os.ReadFile(path); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, os.WriteFile(path, b, 0o600)
 }
 
 // dashboardURL is the address to open in a browser on the home network.

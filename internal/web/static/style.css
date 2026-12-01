@@ -202,3 +202,36 @@ td.actions button { margin-left: 4px; }
 .code-big { font-family: var(--mono); font-size: 44px; letter-spacing: .12em; text-align: center; margin: 8px 0 2px; font-weight: 600; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 200; max-width: 90vw; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
 .toast.err { background: var(--err); color: #fff; }
+
+/* selecting and sharing */
+.selecting-on .tile { cursor: copy; }
+.selecting-on .tile .thumb::after { content: ""; position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, .35); box-shadow: 0 0 0 1px rgba(0, 0, 0, .25); }
+.tile.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.tile.selected .thumb::after { background: var(--accent); content: "✓"; color: var(--accent-text); font-size: 14px; font-weight: 700; display: grid; place-items: center; }
+.selectbar { position: sticky; top: 0; z-index: 20; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
+.linkbox { display: flex; gap: 8px; align-items: center; background: var(--bg); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.linkbox .mono { flex: 1; overflow-wrap: anywhere; font-size: 14px; }
+.field { margin-top: 12px; }
+.field label { display: block; margin-bottom: 4px; }
+.field .hint { margin-top: 4px; }
+
+/* the page behind a share link */
+.share-head { padding: 22px 24px 8px; max-width: 1200px; margin: 0 auto; }
+.share-main { padding: 8px 24px 40px; max-width: 1200px; margin: 0 auto; }
+.share-msg { max-width: 420px; margin: 12vh auto 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px; text-align: center; box-shadow: var(--shadow); }
+.share-page .tile .thumb { aspect-ratio: 1; }
+.share-page .play { position: absolute; left: 8px; bottom: 8px; background: rgba(0, 0, 0, .6); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 13px; }
+.viewer { position: fixed; inset: 0; background: rgba(8, 10, 14, .94); z-index: 100; display: grid; grid-template-columns: 56px 1fr 56px; grid-template-rows: 1fr auto; align-items: center; }
+.v-stage { grid-column: 2; grid-row: 1; display: grid; place-items: center; height: 100%; min-height: 0; padding: 16px 0; }
+.v-stage img, .v-stage video { max-width: 100%; max-height: calc(100vh - 110px); border-radius: 6px; }
+.v-btn { background: rgba(255, 255, 255, .12); color: #fff; border: none; border-radius: 999px; width: 42px; height: 42px; font-size: 22px; line-height: 1; justify-self: center; padding: 0; }
+.v-btn:hover { background: rgba(255, 255, 255, .25); }
+.v-close { position: absolute; top: 14px; right: 14px; }
+.v-prev { grid-column: 1; } .v-next { grid-column: 3; }
+.v-cap { grid-column: 1 / -1; grid-row: 2; color: #e7eaee; font-size: 14px; padding: 10px 20px 18px; display: flex; gap: 14px; justify-content: center; align-items: center; flex-wrap: wrap; text-align: center; }
+.v-cap .btn { text-decoration: none; }
+@media (max-width: 760px) {
+  .share-head, .share-main { padding-left: 14px; padding-right: 14px; }
+  .viewer { grid-template-columns: 0 1fr 0; }
+  .v-prev, .v-next { position: absolute; bottom: 70px; } .v-prev { left: 14px; } .v-next { right: 14px; }
+}

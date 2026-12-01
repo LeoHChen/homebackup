@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/search"
+	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
 // Search is what the API needs for photo search (see package search).
@@ -182,7 +183,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				f = c
 			}
 		}
-		if f == nil {
+		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
 		it := searchItem(h, *f, copies)
@@ -239,7 +240,7 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 				f = c
 			}
 		}
-		if f == nil {
+		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
 		all = append(all, searchItem(h, *f, copies))
@@ -294,6 +295,26 @@ func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// livePhotoHalf reports whether f is the video half of a Live Photo: a
+// video with a photo of the same name beside it. The photo stands for
+// both, so the video is not a result of its own. (It can have a
+// description from a time when the two were in different folders.)
+func (s *Server) livePhotoHalf(r *http.Request, f catalog.File) bool {
+	if thumbs.Kind(f.Name()) != "video" {
+		return false
+	}
+	sibs, err := s.Engine.Catalog.LiveSiblings(r.Context(), f.Source, f.Path)
+	if err != nil {
+		return false
+	}
+	for _, sib := range sibs {
+		if thumbs.Kind(sib.Name()) == "photo" {
+			return true
+		}
+	}
+	return false
 }
 
 // ExploreTagJSON is one tile on the Explore page.

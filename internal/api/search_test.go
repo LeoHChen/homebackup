@@ -192,9 +192,23 @@ func TestSearchEndpoint(t *testing.T) {
 		t.Fatalf("listing = %s", b)
 	}
 
+	// The video half of a Live Photo is not a result of its own.
+	for _, name := range []string{"2026/08/IMG_20.HEIC", "2026/08/IMG_20.MOV", "2026/08/IMG_21.MOV"} {
+		_, body := e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": name, "path": name}, []byte(name))
+		put(decode[FileJSON](t, body).SHA256, "A fountain.", "fountain")
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?tag=fountain", "admin", nil, nil)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total != 2 || page.Items[0].File.Name != "IMG_21.MOV" || page.Items[1].File.Name != "IMG_20.HEIC" {
+		t.Errorf("live photo halves in tag results: %s", b)
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?q=fountain", "admin", nil, nil)
+	if n := strings.Count(string(b), `"caption"`); n != 2 {
+		t.Errorf("search shows %d fountain results, want 2: %s", n, b)
+	}
+
 	resp, b = e.req(t, "GET", "/api/v1/search/status", "admin", nil, nil)
 	st := decode[map[string]any](t, b)
-	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(6) || len(st["topTags"].([]any)) == 0 {
+	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(9) || len(st["topTags"].([]any)) == 0 {
 		t.Errorf("status = %s", b)
 	}
 }

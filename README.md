@@ -35,10 +35,11 @@ Status: early (v0.2.0). Keep your cloud accounts while you try it.
 8. [Back up Google Drive](#google-drive-setup)
 9. [Import Google Photos](#google-photos-import-takeout)
 10. [Search photos by description](#search-photos-by-description)
-11. [Update, roll back, uninstall](#update-roll-back-uninstall)
-12. [Troubleshooting](#troubleshooting)
-13. [Build from source](#build-from-source)
-14. [API](#api)
+11. [Share albums](#share-albums)
+12. [Update, roll back, uninstall](#update-roll-back-uninstall)
+13. [Troubleshooting](#troubleshooting)
+14. [Build from source](#build-from-source)
+15. [API](#api)
 
 ## How it fits together
 
@@ -128,6 +129,7 @@ and edit it:
 | `device-upload` | Photos backed up by the iPhone app |
 | `drive` | **My Files**: the writable drive shown in Finder and Files |
 | `search` | Optional. Photo search with your own model server; see [Search photos by description](#search-photos-by-description) |
+| `sharing` | Optional. The public address for share links, and Cloudflare Access for invite-only albums; see [Share albums](#share-albums) |
 
 Remove sources you don't use. Create the root folder first, then do a test run:
 
@@ -209,6 +211,8 @@ The dashboard shows:
   show as one picture with a **+2**; click it to see the others. In folders
   the video half of a Live Photo and edit files are folded into their
   photo. A switch above the grid shows every file again.
+- **Shared:** send someone a short link to a view-only album of pictures
+  you picked; see [Share albums](#share-albums).
 - **Explore:** what is in your library at a glance: a word cloud of the
   most common tags, and groups such as People, Places, Food, and Animals
   with a cover picture for each tag. Click a word or a tile to see every
@@ -396,6 +400,80 @@ What to expect:
   `<root>/state/search.db`; delete it to start over, for example after
   changing models.
 
+## Share albums
+
+Pick pictures and send someone a short link to a view-only album of
+exactly those pictures. The link opens nothing else on the server.
+
+**Make a link:** search, open a tag, or open a photo folder; click
+**Select**, pick pictures, then **Share…** (or **Share these N** for all
+results of a search). **Shared** in the menu lists the links, shows who
+looked, and turns a link off.
+
+Each link can be limited:
+
+| Limit | What it does |
+|---|---|
+| **End date** | The link stops working after 1, 7, or 30 days. |
+| **PIN** | Viewers type a PIN you send them separately. Five wrong PINs close the link for 15 minutes. |
+| **E-mail addresses** | Only the people you name can open it, after proving the address is theirs. Needs Cloudflare Access (below). |
+| **View only** (default) | Viewers see screen-size pictures and can play videos. Tick *Let viewers download the originals* to allow more. |
+
+On the home network a link looks like `https://<server>:8420/s/Ab3dEf5hJk7m`
+and needs nothing else. For people elsewhere the server must be reachable
+from the internet; the setup below uses a Cloudflare Tunnel, so no port is
+opened on your router.
+
+### Reach the server from the internet (Cloudflare Tunnel and Access)
+
+1. **Tunnel:** point a hostname of yours at the server with `cloudflared`
+   (`service: https://localhost:8420`, `noTLSVerify: true`), and require a
+   Cloudflare Access login in the tunnel itself, so nothing gets through
+   without one:
+
+   ```yaml
+   ingress:
+     - hostname: photos.example.com
+       service: https://localhost:8420
+       originRequest:
+         noTLSVerify: true
+         access:
+           required: true
+           teamName: <your team>
+           audTag: [<AUD of application 1>, <AUD of application 2>]
+     - service: http_status:404
+   ```
+
+2. **Two Access applications** in the Cloudflare Zero Trust dashboard:
+
+   | Application | Address | Policy |
+   |---|---|---|
+   | 1. The dashboard | `photos.example.com` | Allow: your own e-mail address |
+   | 2. Shared albums | `photos.example.com/s` | Allow: everyone (each visitor still signs in with a one-time code sent to their address) |
+
+   The second, more specific application wins for share links, so friends
+   reach `/s/…` and nothing else.
+
+3. **Tell the server** in `homebackup.json`:
+
+   ```json
+   "sharing": {
+     "publicURL": "https://photos.example.com",
+     "access": {
+       "teamDomain": "<your team>.cloudflareaccess.com",
+       "audiences": ["<AUD of application 1>", "<AUD of application 2>"]
+     }
+   }
+   ```
+
+   Links are then made with the public address, a share can be limited to
+   e-mail addresses, and **Who looked** names each viewer. The server
+   checks the signed login itself, so an address cannot be faked from the
+   home network.
+
+The apps keep using the home address: they pin the server's own key,
+which a tunnel does not present.
+
 ## Update, roll back, uninstall
 
 **Update (macOS):**
@@ -528,6 +606,15 @@ lists every picture with exactly that tag, newest folder first, with
 `total` for paging. `GET /api/v1/search/explore` returns the word cloud
 (`words`), the tag groups with a cover file each (`groups`), and the
 counts of screenshots and documents (`kinds`).
+
+### Shared albums
+
+`POST /api/v1/shares` with `{"title", "fileIds", "expiresInHours", "pin",
+"emails", "allowDownload"}` returns the share with its `url`;
+`GET /api/v1/shares` lists them, `GET /api/v1/shares/{id}` adds the files
+and the last 100 views, and `DELETE /api/v1/shares/{id}` turns one off.
+A viewer's browser uses `/s/{id}` (the page) and `/s/{id}/api/…` (info,
+unlock, thumbnails, video and permitted downloads), with no device token.
 
 ### Thumbnails
 
