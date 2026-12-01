@@ -17,6 +17,9 @@ your own Mac mini, Raspberry Pi, or PC, and comes with iPhone and Mac apps.
 - **Manage it from a browser:** a dashboard on the server shows storage,
   backups, devices, photos, trash and history, recent activity, and hands
   out pairing codes for new devices.
+- **Find photos by describing them:** with a model server of your own on
+  the home network, every photo and video gets a caption and tags, and you
+  search in plain language ("kids at the beach", "receipt").
 
 Status: early (v0.2.0). Keep your cloud accounts while you try it.
 
@@ -31,10 +34,11 @@ Status: early (v0.2.0). Keep your cloud accounts while you try it.
 7. [Install the apps and pair them](#install-the-apps-and-pair-them)
 8. [Back up Google Drive](#google-drive-setup)
 9. [Import Google Photos](#google-photos-import-takeout)
-10. [Update, roll back, uninstall](#update-roll-back-uninstall)
-11. [Troubleshooting](#troubleshooting)
-12. [Build from source](#build-from-source)
-13. [API](#api)
+10. [Search photos by description](#search-photos-by-description)
+11. [Update, roll back, uninstall](#update-roll-back-uninstall)
+12. [Troubleshooting](#troubleshooting)
+13. [Build from source](#build-from-source)
+14. [API](#api)
 
 ## How it fits together
 
@@ -123,6 +127,7 @@ and edit it:
 | `gphotos-takeout` | Google Photos import from Takeout zips placed in `inbox` |
 | `device-upload` | Photos backed up by the iPhone app |
 | `drive` | **My Files**: the writable drive shown in Finder and Files |
+| `search` | Optional. Photo search with your own model server; see [Search photos by description](#search-photos-by-description) |
 
 Remove sources you don't use. Create the root folder first, then do a test run:
 
@@ -198,6 +203,8 @@ The dashboard shows:
   download files, see and restore previous versions, and bring files back
   from the trash. My Files can be changed here too: upload, new folders,
   rename, delete.
+- **Search:** the box at the top of the menu finds photos and videos by
+  what is in them, once [search is set up](#search-photos-by-description).
 - **Devices:** every paired phone, Mac, and browser, with **Add a device**
   to get a pairing code, and **Revoke** to sign one out.
 - **Activity:** the most recent server log lines.
@@ -324,6 +331,55 @@ Takeout metadata, with the file date set to the capture time. Photos repeated
 in albums, and photos already imported from an earlier Takeout, are stored
 once. Imported archives are remembered; you can delete them afterwards.
 
+## Search photos by description
+
+The server can describe every photo and video with a vision model, so you
+can find them in plain language: "kids at the beach", "birthday cake",
+"screenshot of a boarding pass". The models run on a computer of yours;
+nothing is sent to a cloud service.
+
+You need a model server on the home network that speaks the OpenAI API:
+[LM Studio](https://lmstudio.ai), [Ollama](https://ollama.com), llama.cpp,
+or vLLM. Load one model that accepts images and one embedding model, then
+add this to `homebackup.json` and restart the server:
+
+```json
+"search": {
+  "endpoint": "http://192.168.1.20:1234/v1",
+  "visionModel": "qwen/qwen3.6-35b-a3b",
+  "embedModel": "text-embedding-nomic-embed-text-v1.5"
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `endpoint` | The model server's API address. LM Studio: port 1234. Ollama: `http://<host>:11434/v1`. |
+| `visionModel` | A model that accepts images. It writes a caption, tags, and any legible text for each picture. |
+| `embedModel` | A text embedding model. It makes the descriptions searchable by meaning. |
+| `apiKey` | Optional, if the model server asks for one. |
+| `workers` | How many pictures are described at once (default 2). More only helps if the model server works on requests in parallel. |
+
+What to expect:
+
+- **The first pass takes a while.** A picture takes a few seconds, so tens
+  of thousands take a day or so. It runs in the background, pauses while
+  the model server is off, and continues where it stopped. The Search page
+  shows how far it is. New pictures are described as they arrive.
+- **To fill the index before turning search on in the server**, run
+  `homebackupd -config <file> index`. It describes everything that is
+  missing, then exits; it is safe while the server is running.
+- **What is described:** photos, and videos by one frame. The video half
+  of a Live Photo is covered by its still. Thumbnails inside a Photos
+  library and files in hidden folders are skipped.
+- **Search in any language.** Captions are written in English; a query in
+  another language is translated first.
+- **If the model server is off**, search still works on the words in the
+  captions and tags.
+- Descriptions belong to a file's content, so moving, renaming, or having
+  a second copy of a picture does not describe it again. The index is
+  `<root>/state/search.db`; delete it to start over, for example after
+  changing models.
+
 ## Update, roll back, uninstall
 
 **Update (macOS):**
@@ -376,6 +432,8 @@ files.
 | Wrong or expired code | Run `homebackupd pair` again; codes last 10 minutes, and 5 wrong tries lock pairing for a while |
 | No video or HEIC thumbnails | The startup line `thumbnails tools=[...]` lists the tools found; install `ffmpeg` |
 | Finder/Files locations missing, or "HomeBackup does not have permission to open" | Pair the app first; then turn on HomeBackup under File Providers in System Settings (the Mac app's menu offers a button). `pluginkit -e use` alone does not do it. |
+| After an update the server never starts, and `launchctl print gui/$(id -u)/com.homebackup.homebackupd` shows `last exit reason = OS_REASON_CODESIGNING` (macOS) | macOS remembers how the service's program was signed and refuses one signed differently (for example a development or unsigned build replacing a Developer ID build). Put the previous binary back, then install a build signed the same way as the one it replaces. |
+| Deleting or moving a file in the dashboard takes minutes (macOS, external hard disk) | The service runs with low-priority disk access, so it waits while another program is busy on the same disk. It finishes on its own; let the other work complete. |
 | Dashboard shows a browser privacy warning | Expected with the server's own key. Continue, then compare the server key on the sign-in page with the one from `homebackupd pair`. |
 | What is the server doing? | Dashboard → Activity shows recent log lines; the full log is `~/Library/Logs/homebackupd.log` (macOS) or `journalctl -u homebackupd` (Linux) |
 
@@ -434,6 +492,16 @@ Sync clients follow `GET /api/v1/changes`: start at cursor 0, then pass
 back the returned cursor. An edit made from a stale copy is never lost; it
 is saved next to the file as `name (conflict from <device> <time>).ext`.
 Every change keeps the previous version and the trash, as for other sources.
+
+### Search
+
+`GET /api/v1/search?q=<words>&limit=60&source=<id>` returns
+`{"mode", "items": [{"file", "caption", "tags", "text", "score", "copies"}]}`,
+best match first, one item per distinct picture. `mode` is `semantic`, or
+`keyword` when the model server did not answer. `GET /api/v1/search/status`
+reports whether search is set up, how many items are described, and the
+most common tags. `GET /api/v1/files/{id}/labels` returns one file's
+caption and tags (404 until it is described).
 
 ### Thumbnails
 

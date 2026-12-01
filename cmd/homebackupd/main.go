@@ -28,6 +28,7 @@ import (
 	"github.com/LeoHChen/homebackup/internal/discovery"
 	"github.com/LeoHChen/homebackup/internal/engine"
 	"github.com/LeoHChen/homebackup/internal/logbuf"
+	"github.com/LeoHChen/homebackup/internal/search"
 	"github.com/LeoHChen/homebackup/internal/sources"
 	"github.com/LeoHChen/homebackup/internal/sources/gdrive"
 	"github.com/LeoHChen/homebackup/internal/store"
@@ -96,8 +97,10 @@ func run() error {
 		fmt.Printf("dashboard at %s to pair a web browser.\n", dashboardURL(cfg, cfg.TLSMode() != "off"))
 		fmt.Println("Once one device is paired, it can issue codes for the others.")
 		return nil
+	case args[0] == "index" && len(args) == 1:
+		// Handled below, once the sources are registered.
 	default:
-		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair]")
+		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair | index]")
 	}
 
 	eng := engine.New(st, cat, cfg.Retention, log)
@@ -135,6 +138,34 @@ func run() error {
 	thumbGen := thumbs.New(filepath.Join(st.StateDir(), "thumbs"), log)
 	log.Info("thumbnails", "tools", thumbGen.Tools())
 
+	// Photo search: descriptions and embeddings from a model server.
+	var searchAPI *api.Search
+	if sc := cfg.Search; sc != nil {
+		idx, err := search.OpenIndex(filepath.Join(st.StateDir(), "search.db"))
+		if err != nil {
+			return fmt.Errorf("open search index: %w", err)
+		}
+		defer idx.Close()
+		llm := &search.Client{Endpoint: sc.Endpoint, APIKey: sc.APIKey, VisionModel: sc.VisionModel, EmbedModel: sc.EmbedModel}
+		workers := sc.Workers
+		if workers == 0 {
+			workers = 2
+		}
+		searchAPI = &api.Search{
+			Service: &search.Service{Index: idx, LLM: llm, Log: log},
+			Indexer: &search.Indexer{Index: idx, LLM: llm, Thumbs: thumbGen, Engine: eng, Log: log, Workers: workers},
+		}
+		log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
+	}
+	if flag.Arg(0) == "index" {
+		if searchAPI == nil {
+			return errors.New(`photo search is not set up: add a "search" section to the configuration file`)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runIndex(ctx, searchAPI.Indexer, log)
+	}
+
 	started := time.Now().UTC()
 	hostname, _ := os.Hostname()
 	hostname = strings.TrimSuffix(hostname, ".local")
@@ -150,6 +181,7 @@ func run() error {
 		Logs:            recent,
 		Engine:          eng,
 		Thumbs:          thumbGen,
+		Search:          searchAPI,
 		UI:              web.Handler(),
 		Status: func() api.Status {
 			s := api.Status{
@@ -210,6 +242,9 @@ func run() error {
 	}()
 	defer func() { <-engDone }()
 	go warmThumbnails(ctx, eng, thumbGen, log)
+	if searchAPI != nil {
+		go searchAPI.Indexer.Run(ctx)
+	}
 
 	if cfg.BonjourEnabled() {
 		if _, portStr, err := net.SplitHostPort(cfg.Listen); err == nil {
@@ -252,6 +287,32 @@ func run() error {
 		return httpSrv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+// runIndex describes every photo and video that has no description yet,
+// then exits. The server does the same in the background; this is for
+// filling the index before search is turned on in the server's own
+// configuration, and it is safe to run while the server is up.
+func runIndex(ctx context.Context, ix *search.Indexer, log *slog.Logger) error {
+	for {
+		n, err := ix.Pass(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, search.ErrUnavailable):
+			log.Warn("model server unavailable, retrying in a minute", "err", err)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Minute):
+			}
+		case err != nil:
+			return err
+		case n == 0:
+			log.Info("photo index is up to date")
+			return nil
+		}
+	}
 }
 
 // dashboardURL is the address to open in a browser on the home network.

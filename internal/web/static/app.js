@@ -303,7 +303,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, search: renderSearch, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 
@@ -326,6 +326,7 @@ function route() {
   document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.nav === (routes[name] ? name : 'overview')));
   stopLive();
   closeModal();
+  $('#search-input').value = name === 'search' ? (params.get('q') || '') : '';
   const main = $('#main');
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   fn(params, main).catch(e => {
@@ -334,6 +335,11 @@ function route() {
   });
 }
 window.addEventListener('hashchange', route);
+$('#search-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = $('#search-input').value.trim();
+  nav('search', q ? { q } : null);
+});
 
 function pageHead(title, ...actions) {
   return h('div', { class: 'page-head' }, h('h1', null, title), h('div', { class: 'row' }, actions));
@@ -628,9 +634,12 @@ function preview(f, ctx = {}) {
   } else {
     box.append(h('div', { class: 'empty', style: 'font-size:48px' }, fileIcon(f)));
   }
+  const labels = h('div', { class: 'labels' });
+  if (f.media) showLabels(labels, f, ctx.labels);
   openModal(h('div', null,
     h('h2', { style: 'overflow-wrap:anywhere' }, f.name),
     box,
+    labels,
     h('div', { style: 'margin-top:12px' }, info),
     h('div', { class: 'modal-actions' },
       h('button', { onclick: () => showVersions(f, ctx.reload) }, 'Versions'),
@@ -735,6 +744,77 @@ async function renderPhotos(params, main) {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
     const tile = h('div', { class: 'tile', onclick: () => preview(f) }, h('div', { class: 'thumb' }, img || fileIcon(f)), h('div', { class: 'cap', title: f.name }, f.name));
     if (img) lazyThumb(img, f.id, 'small');
+    return tile;
+  })));
+}
+
+// ---------- search ----------
+// What the photo index says about a file: a caption and tags to search by.
+async function showLabels(el, f, known) {
+  let l = known;
+  if (!l) {
+    try { l = await api('GET', '/files/' + encodeURIComponent(f.id) + '/labels'); } catch { return; }
+  }
+  if (!l || (!l.caption && !(l.tags || []).length)) return;
+  el.replaceChildren(
+    l.caption ? h('p', null, l.caption) : null,
+    (l.tags || []).length ? h('div', { class: 'tagchips' }, l.tags.map(t => h('button', { onclick: () => { closeModal(); nav('search', { q: t }); } }, t))) : null,
+    l.text ? h('p', { class: 'hint', style: 'margin-top:8px' }, 'Text in the picture: ' + l.text) : null);
+}
+
+function searchProgress(st) {
+  if (!st.enabled) return '';
+  const parts = [(st.indexed || 0).toLocaleString() + ' photos and videos described'];
+  if (st.running && st.pending) parts.push(st.pending.toLocaleString() + ' more in progress');
+  if (st.lastError) parts.push('paused: the model server is not answering');
+  return parts.join(' · ');
+}
+
+async function renderSearch(params, main) {
+  const q = (params.get('q') || '').trim();
+  const input = h('input', { type: 'search', value: q, placeholder: 'Describe what you are looking for: "kids at the beach", "birthday cake", "receipt"', 'aria-label': 'Search photos' });
+  const form = h('form', { class: 'search-big', onsubmit: e => { e.preventDefault(); const v = input.value.trim(); nav('search', v ? { q: v } : null); } },
+    input, h('button', { type: 'submit', class: 'primary' }, 'Search'));
+  const info = h('p', { class: 'hint' });
+  const body = h('div');
+  main.replaceChildren(pageHead('Search'), form, info, body);
+  if (!q) setTimeout(() => input.focus(), 0);
+
+  const st = await api('GET', '/search/status').catch(e => (e.status === 404 ? { enabled: false, old: true } : Promise.reject(e)));
+  if (!st.enabled) {
+    info.textContent = '';
+    body.replaceChildren(h('div', { class: 'empty' }, st.old
+      ? 'This server is too old for photo search. Update homebackupd.'
+      : 'Photo search is not set up yet. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'));
+    return;
+  }
+  info.textContent = searchProgress(st);
+  if (!q) {
+    const tags = st.topTags || [];
+    body.replaceChildren(tags.length
+      ? h('div', null, h('h3', null, 'Common in your photos'), h('div', { class: 'tagchips' }, tags.map(t => h('button', { onclick: () => nav('search', { q: t.tag }) }, t.tag, h('span', { class: 'n' }, t.count.toLocaleString())))))
+      : h('div', { class: 'empty' }, 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
+    return;
+  }
+  body.replaceChildren(h('p', { class: 'muted' }, 'Searching…'));
+  const r = await api('GET', '/search?q=' + encodeURIComponent(q));
+  const items = r.items || [];
+  const notes = [];
+  if (r.translated) notes.push('Searched for “' + r.translated + '”');
+  if (r.mode === 'keyword') notes.push('The model server is not answering, so only exact words were matched');
+  info.textContent = [items.length ? items.length + (items.length === 1 ? ' result' : ' results') : '', ...notes, searchProgress(st)].filter(Boolean).join(' · ');
+  if (!items.length) {
+    body.replaceChildren(h('div', { class: 'empty' }, 'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.')));
+    return;
+  }
+  const files = items.map(it => it.file);
+  body.replaceChildren(h('div', { class: 'grid' }, items.map(it => {
+    const f = it.file;
+    const img = h('img', { alt: it.caption || f.name, loading: 'lazy' });
+    const tile = h('div', { class: 'tile', title: f.path, onclick: () => preview(f, { labels: it, siblings: files }) },
+      h('div', { class: 'thumb' }, img),
+      h('div', { class: 'cap desc' }, it.caption || f.name));
+    lazyThumb(img, f.id, 'small');
     return tile;
   })));
 }

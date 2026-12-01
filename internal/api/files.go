@@ -32,6 +32,7 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 	h("DELETE /api/v1/files/{id}", s.deleteFile)
 	s.deviceRoutes(mux)
 	s.uploadRoutes(mux)
+	s.searchRoutes(mux)
 }
 
 // FileJSON is the API representation of a file or directory.

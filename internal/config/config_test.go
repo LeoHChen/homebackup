@@ -82,3 +82,26 @@ func TestTLSAndBonjourDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchValidation(t *testing.T) {
+	base := Default()
+	base.Root = "/data"
+	ok := &Search{Endpoint: "http://192.168.1.20:1234/v1", VisionModel: "v", EmbedModel: "e"}
+	for name, tc := range map[string]struct {
+		s    *Search
+		want string
+	}{
+		"none":        {nil, ""},
+		"ok":          {ok, ""},
+		"no scheme":   {&Search{Endpoint: "192.168.1.20:1234", VisionModel: "v", EmbedModel: "e"}, "search.endpoint"},
+		"no models":   {&Search{Endpoint: ok.Endpoint, VisionModel: "v"}, "visionModel and embedModel"},
+		"bad workers": {&Search{Endpoint: ok.Endpoint, VisionModel: "v", EmbedModel: "e", Workers: 99}, "search.workers"},
+	} {
+		cfg := base
+		cfg.Search = tc.s
+		err := cfg.Validate()
+		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+}

@@ -274,6 +274,73 @@ paths:
         "400": { description: Invalid size }
         "404": { $ref: "#/components/responses/NotFound" }
         "415": { description: No thumbnail for this file type (or the file cannot be decoded) }
+  /files/{id}/labels:
+    get:
+      summary: Caption and tags of a photo or video
+      description: What the photo index says about this file's content. 404 until it is described, and when search is not set up.
+      parameters:
+        - { $ref: "#/components/parameters/FileId" }
+      responses:
+        "200": { description: Labels, content: { application/json: { schema: { $ref: "#/components/schemas/Labels" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /search:
+    get:
+      summary: Find photos and videos by description
+      description: |
+        Matches the query against the captions, tags, and legible text that a
+        vision model wrote for each photo and video (see "search" in the
+        configuration). Results are ordered best first and hold one item per
+        distinct content. A query in another language is translated to
+        English first. Returns 404 with code not_enabled when search is not
+        set up.
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string }, description: "What to look for, in plain language" }
+        - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 300 } }
+        - { name: source, in: query, schema: { type: string }, description: "Only files in this source" }
+      responses:
+        "200":
+          description: Results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  mode: { type: string, enum: [semantic, keyword], description: "keyword: the model server did not answer, so only words in the descriptions were matched" }
+                  translated: { type: string, description: "The English form of a query asked in another language" }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        file: { $ref: "#/components/schemas/File" }
+                        caption: { type: string }
+                        tags: { type: array, items: { type: string } }
+                        text: { type: string, description: "Legible text in the picture" }
+                        score: { type: number, description: "Higher is better; comparable only within one response" }
+                        copies: { type: integer, description: "How many files have this same content" }
+        "400": { description: Missing q or invalid limit }
+        "404": { description: Search is not set up }
+  /search/status:
+    get:
+      summary: State of the photo index
+      responses:
+        "200":
+          description: State
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean, description: "false when the configuration has no search section; the other fields are then absent" }
+                  indexed: { type: integer, description: "Photos and videos with a description" }
+                  failed: { type: integer, description: "Files the model could not describe" }
+                  running: { type: boolean }
+                  pending: { type: integer, description: "Files the current pass still has to describe" }
+                  lastError: { type: string, description: "Why the last pass stopped early, e.g. the model server is off" }
+                  topTags:
+                    type: array
+                    items: { type: object, properties: { tag: { type: string }, count: { type: integer } } }
   /files/{id}/versions:
     get:
       summary: Version history
@@ -512,6 +579,13 @@ components:
         deletedAt: { type: string, format: date-time }
         media: { type: string, enum: [photo, video], description: "Set for files that have a thumbnail" }
         parentId: { type: string, description: "ID of the containing folder, if it has one (empty at the top level and under folders implied by file paths)" }
+    Labels:
+      type: object
+      properties:
+        caption: { type: string }
+        tags: { type: array, items: { type: string } }
+        text: { type: string, description: "Legible text in the picture" }
+        kind: { type: string, enum: [photo, screenshot, document, other] }
     Version:
       type: object
       properties:

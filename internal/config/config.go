@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"time"
 )
@@ -50,6 +51,24 @@ type Config struct {
 	Bonjour   *bool     `json:"bonjour,omitempty"`
 	Retention Retention `json:"retention"`
 	Sources   []Source  `json:"sources"`
+	// Search turns on photo search by description. Optional.
+	Search *Search `json:"search,omitempty"`
+}
+
+// Search configures photo search: a vision model describes each photo and
+// video, and an embedding model makes the descriptions searchable in plain
+// language. Both are reached through an OpenAI-compatible API (LM Studio,
+// Ollama, llama.cpp, vLLM), normally on a computer in the home network, so
+// photos do not leave it.
+type Search struct {
+	// Endpoint is the API base URL, e.g. "http://192.168.1.20:1234/v1".
+	Endpoint string `json:"endpoint"`
+	APIKey   string `json:"apiKey,omitempty"`
+	// VisionModel describes images; EmbedModel embeds text.
+	VisionModel string `json:"visionModel"`
+	EmbedModel  string `json:"embedModel"`
+	// Workers is how many photos are described at once (default 2).
+	Workers int `json:"workers,omitempty"`
 }
 
 // TLS configures HTTPS.
@@ -156,6 +175,17 @@ func (c Config) Validate() error {
 	}
 	if c.Retention.TrashDays < 0 || c.Retention.VersionDays < 0 || c.Retention.MaxVersions < 0 {
 		errs = append(errs, errors.New("retention values must not be negative"))
+	}
+	if s := c.Search; s != nil {
+		if u, err := url.Parse(s.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, errors.New("search.endpoint must be an http(s) URL such as http://192.168.1.20:1234/v1"))
+		}
+		if s.VisionModel == "" || s.EmbedModel == "" {
+			errs = append(errs, errors.New("search needs visionModel and embedModel"))
+		}
+		if s.Workers < 0 || s.Workers > 16 {
+			errs = append(errs, errors.New("search.workers must be between 1 and 16"))
+		}
 	}
 	seen := map[string]bool{}
 	for i, s := range c.Sources {

@@ -131,6 +131,8 @@ type Server struct {
 	Engine *engine.Engine
 	// Thumbs makes photo and video thumbnails. Optional.
 	Thumbs *thumbs.Generator
+	// Search answers photo searches. Optional.
+	Search *Search
 	// UI serves the web dashboard for every GET outside /api. Optional.
 	UI http.Handler
 }
