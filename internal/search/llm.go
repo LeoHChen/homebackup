@@ -415,6 +415,14 @@ func (c *Client) EmbedDocs(ctx context.Context, texts []string) ([][]float32, er
 	return c.embed(ctx, p, texts)
 }
 
+// EmbedQueries embeds several search queries at once.
+func (c *Client) EmbedQueries(ctx context.Context, qs []string) ([][]float32, error) {
+	_, prefix := c.prefixes()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.embed(ctx, prefix, qs)
+}
+
 // EmbedQuery embeds one search query.
 func (c *Client) EmbedQuery(ctx context.Context, q string) ([]float32, error) {
 	_, p := c.prefixes()

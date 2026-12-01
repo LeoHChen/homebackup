@@ -201,12 +201,15 @@ The dashboard shows:
 
 - **Overview:** free space on the backup drive, each backup with its size,
   last sync and any error, and a getting-started checklist.
-- **Files** and **Photos:** browse every backup, open photos and videos,
-  download files, see and restore previous versions, and bring files back
-  from the trash. My Files can be changed here too: upload, new folders,
-  rename, delete.
+- **Files:** browse every backup, download files, see and restore previous
+  versions, and bring files back from the trash. My Files can be changed
+  here too: upload, new folders, rename, delete.
+- **Photos:** every photo and video on the server as one timeline, newest
+  first, whichever backup it is in; see [The Photos timeline](#the-photos-timeline).
 - **Search:** the box at the top of the menu finds photos and videos by
   what is in them, once [search is set up](#search-photos-by-description).
+  Ask in a sentence: "videos from our trip last summer", "the latest
+  pictures of the dog".
 - **One tile per moment:** several similar shots taken within a minute
   show as one picture with a **+2**; click it to see the others. In folders
   the video half of a Live Photo and edit files are folded into their
@@ -371,7 +374,69 @@ add this to `homebackup.json` and restart the server:
 | `apiKey` | Optional, if the model server asks for one. |
 | `workers` | How many pictures are described at once (default 2). More only helps if the model server works on requests in parallel. |
 
-What to expect:
+### The Photos timeline
+
+With the `search` section in place, **Photos** shows the whole library by
+date, like the photo app on a phone:
+
+- **One list.** Every photo and video in every backup, once each, however
+  many copies there are. The video half of a Live Photo goes with its
+  photo; similar shots show as one tile with a count.
+- **Real dates.** The capture time comes from the file itself (EXIF in
+  JPEG, HEIC, PNG, and DNG; the headers of MOV and MP4). A file without one
+  (saved from a message, exported by an app) gets the date in its name,
+  else the date of the shots numbered next to it, else the month of its
+  dated folder. Only when none of that exists is it shown by when it was
+  added, and the viewer says so.
+- **Scroll or jump.** Months load as they come into view; the years down
+  the right edge jump straight to one.
+- **The viewer.** Click a picture for the full window: arrow keys or a
+  swipe for next and previous, videos and Live Photos play in place, and
+  **Info** shows the date, camera, size, place, caption, and tags.
+
+Dates, places, and cameras are read by the server itself, without the
+model server; a picture shows up in the timeline within a minute of
+arriving, described or not.
+
+### Ask in your own words
+
+A search of three words or more is first read by the vision model, which
+works out what you mean:
+
+| You type | It looks for |
+|---|---|
+| `kids playing in the snow last winter` | "kids playing in the snow", "children sledding in winter" · December to February |
+| `my latest videos` | videos, newest first |
+| `receipts from costco in 2025` | "Costco receipt" · documents first · 2025 |
+| `the first photos I took with the nikon` | everything from that camera, oldest first |
+
+The line under the search box shows what it understood, and the order can
+be changed there (best match, newest, oldest). When a request depends on
+something the library cannot know, such as a person's name, it shows its
+best guess and asks a question back, with suggestions to click.
+
+Results come in two steps: at once by the words as typed, then, a few
+seconds later, by what the model understood. One or two words ("yosemite",
+"birthday cake") are searched as they are. Years, months, seasons, "last
+week", "videos", "newest", and camera names are also understood without
+the model, so they work while it is off.
+
+To check that searches still find what they should after changing a model,
+keep a file of requests and expected pictures and run
+`homebackupd -config <file> search-check checks.json`:
+
+```json
+[
+  {"q": "yosemite", "every": "yosemite", "min": 20},
+  {"q": "boarding pass", "want": ["Photos/2024/2024-05/IMG_0042.PNG"], "top": 5}
+]
+```
+
+`want` and `not` list files that must or must not be among the first `top`
+results (default 20), `every` is a word each of them must mention, and
+`min` the least number of results.
+
+### What to expect
 
 - **The first pass takes a while.** A picture takes a few seconds, so tens
   of thousands take a day or so. It runs in the background, pauses while
@@ -397,8 +462,7 @@ What to expect:
   described alike is not enough: two people at the same booth stay two
   tiles. Lists show one picture of a stack (the largest file) with a
   count. The model works through candidate pairs in the background, so
-  stacks fill in over the first hours. Capture times are read from the
-  files themselves (JPEG, PNG, HEIC, DNG).
+  stacks fill in over the first hours.
 - **How search ranks.** A query is matched by meaning against each
   description, and words that literally appear in the caption or tags
   count extra. Text printed in a photo (a sign, a shirt) counts for little
@@ -598,10 +662,14 @@ Every change keeps the previous version and the trash, as for other sources.
 
 ### Search
 
-`GET /api/v1/search?q=<words>&limit=60&source=<id>` returns
-`{"mode", "items": [{"file", "caption", "tags", "text", "score", "copies"}]}`,
-best match first, one item per distinct picture. `mode` is `semantic`, or
-`keyword` when the model server did not answer. `GET /api/v1/search/status`
+`GET /api/v1/search?q=<request>&limit=60&source=<id>&sort=<order>` returns
+`{"mode", "total", "understood", "items": [{"file", "caption", "tags", "text", "score", "copies", "taken"}]}`,
+one item per distinct picture. `understood` says what the request was
+taken to mean: `queries`, `when`, `media`, `camera`, `sort`, and sometimes
+a question back (`ask`, `options`). `mode` is `semantic`, `keyword` when
+the model server did not answer, or `browse` when the request was only
+about time, kind, or camera. `sort` is `relevance`, `newest`, or `oldest`;
+`plain=1` answers at once without asking the model what the request means. `GET /api/v1/search/status`
 reports whether search is set up, how many items are described, and the
 most common tags. `GET /api/v1/files/{id}/labels` returns one file's
 caption and tags (404 until it is described).
@@ -616,6 +684,20 @@ lists every picture with exactly that tag, newest folder first, with
 (`words`), the tag groups with a cover file each (`groups`), and the
 counts of screenshots and documents (`kinds`).
 
+### Timeline
+
+`GET /api/v1/timeline` returns the months that have pictures, newest
+first, with a tile count each; `GET /api/v1/timeline/2024-05` returns that
+month's tiles (`id`, capture time `t`, `video`, `dur`, `live`, `stack`, and
+`ph`, a 4 × 4 colour placeholder). `GET /api/v1/files/{id}/info` returns
+everything known about one file: date and where it comes from, zone,
+camera, size, place, description, Live Photo video, and stack. Capture
+times are wall-clock times without a zone (`2024-05-14T10:22:33`).
+
+`POST /api/v1/session` sets a cookie that stands for the device token on
+thumbnails and file contents only, so a web page can use `<img>` and
+`<video>`; `content?inline=1` serves a video for playing in place.
+
 ### Shared albums
 
 `POST /api/v1/shares` with `{"title", "fileIds", "expiresInHours", "pin",
@@ -627,8 +709,8 @@ unlock, thumbnails, video and permitted downloads), with no device token.
 
 ### Thumbnails
 
-`GET /api/v1/files/{id}/thumbnail?size=small|large` returns a JPEG
-(256 or 1024 px). Files with `"media": "photo"` or `"video"` have one.
+`GET /api/v1/files/{id}/thumbnail?size=small|large|xl` returns a JPEG
+(256, 1024, or 2048 px). Files with `"media": "photo"` or `"video"` have one.
 Small thumbnails are made in the background after each sync and cached in
 `<root>/state/thumbs` by content hash. JPEG, PNG, GIF, WebP, BMP, and TIFF
 work everywhere; HEIC, RAW, and video use `sips`/`qlmanage` (built into

@@ -250,9 +250,11 @@ paths:
   /files/{id}/content:
     get:
       summary: Download file content (supports Range)
+      description: Also accepts the media cookie in place of the device token (see /session).
       parameters:
         - { $ref: "#/components/parameters/FileId" }
         - { name: version, in: query, schema: { type: string } }
+        - { name: inline, in: query, schema: { type: string }, description: "Any value: answer for playing in place (a video element) rather than as a download" }
       responses:
         "200": { description: Content, content: { application/octet-stream: {} } }
         "206": { description: Partial content }
@@ -265,15 +267,122 @@ paths:
         content, and small ones are made in the background after each sync.
         HEIC, RAW, and video need sips/qlmanage (macOS), heif-convert, or
         ffmpeg on the server. Use If-None-Match with the ETag to revalidate.
+        Also accepts the media cookie in place of the device token (see
+        /session).
       parameters:
         - { $ref: "#/components/parameters/FileId" }
-        - { name: size, in: query, schema: { type: string, enum: [small, large], default: small }, description: "small: 256 px, large: 1024 px on the longest side" }
+        - { name: size, in: query, schema: { type: string, enum: [small, large, xl], default: small }, description: "small: 256 px, large: 1024 px, xl: 2048 px on the longest side" }
       responses:
         "200": { description: Thumbnail, content: { image/jpeg: {} } }
         "304": { description: Not modified }
         "400": { description: Invalid size }
         "404": { $ref: "#/components/responses/NotFound" }
         "415": { description: No thumbnail for this file type (or the file cannot be decoded) }
+  /files/{id}/info:
+    get:
+      summary: Everything known about one file
+      description: |
+        The file, when and where it was taken, the camera, its size, its
+        description, the video half of a Live Photo, and its stack. For the
+        viewer. Without a photo index only the file is returned.
+      parameters:
+        - { $ref: "#/components/parameters/FileId" }
+      responses:
+        "200":
+          description: File info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  file: { $ref: "#/components/schemas/File" }
+                  taken: { $ref: "#/components/schemas/WallTime" }
+                  dateFrom:
+                    type: string
+                    enum: [file, source, name, nearby, folder, added]
+                    description: |
+                      How taken is known: recorded in the file; reported by the
+                      phone or Google Photos; a date in the file name; the shots
+                      numbered next to it; a dated folder; or only when the file
+                      arrived (not a capture time).
+                  zone: { type: string, description: "Offset of taken from UTC, such as -07:00, when the file says" }
+                  camera: { type: string }
+                  width: { type: integer }
+                  height: { type: integer }
+                  duration: { type: number, description: "Length of a video in seconds" }
+                  lat: { type: number }
+                  lon: { type: number }
+                  labels: { $ref: "#/components/schemas/Labels" }
+                  live: { $ref: "#/components/schemas/File" }
+                  stack: { $ref: "#/components/schemas/Stack" }
+                  copies: { type: integer }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /session:
+    post:
+      summary: Get the media cookie
+      description: |
+        Sets a cookie that stands for the caller's device token on
+        GET /files/{id}/thumbnail and GET /files/{id}/content only, so that a
+        web page can show pictures and play videos with img and video
+        elements. It lasts a day and ends when the device is revoked.
+      responses:
+        "204": { description: Cookie set }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /timeline:
+    get:
+      summary: The months that have photos and videos
+      description: |
+        Every photo and video on the server as one list, newest first, by
+        month. Each picture counts once however many copies there are; the
+        video half of a Live Photo goes with its photo; of a stack of similar
+        pictures only the cover counts. Returns 404 with code not_enabled
+        without a photo index ("search" in the configuration); no model
+        server is needed.
+      responses:
+        "200":
+          description: Months
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer, description: "Tiles in all months" }
+                  pictures: { type: integer, description: "Distinct photos and videos, including those behind a stack's cover" }
+                  months:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        month: { type: string, example: "2024-05" }
+                        count: { type: integer }
+        "404": { description: No photo index }
+  /timeline/{month}:
+    get:
+      summary: The tiles of one month, newest first
+      parameters:
+        - { name: month, in: path, required: true, schema: { type: string, example: "2024-05" } }
+      responses:
+        "200":
+          description: Tiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  month: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, description: "File ID" }
+                        t: { $ref: "#/components/schemas/WallTime" }
+                        video: { type: boolean }
+                        dur: { type: number, description: "Length of a video in seconds" }
+                        live: { type: boolean, description: "A Live Photo" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+                        ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
+        "404": { description: No photo index }
   /files/{id}/labels:
     get:
       summary: Caption and tags of a photo or video
@@ -287,12 +396,19 @@ paths:
     get:
       summary: Find photos and videos by description
       description: |
-        Matches the query against the captions, tags, and legible text that a
-        vision model wrote for each photo and video (see "search" in the
-        configuration). Results are ordered best first and hold one item per
-        distinct content. A query in another language is translated to
-        English first. Returns 404 with code not_enabled when search is not
-        set up.
+        Matches the request against the captions, tags, and legible text that
+        a vision model wrote for each photo and video (see "search" in the
+        configuration). Results hold one item per distinct content.
+
+        A request of three words or more, or in a language other than English,
+        is first read by the model: it says what the pictures should show (in
+        one to three phrasings), when they were taken, what kind they are,
+        with which camera, and in what order to list them, and may ask a
+        question back. Shorter requests, and all requests while the model is
+        away, are read by rules that know years, months, seasons, "last
+        week", "videos", "newest", and camera names. The answer says what was
+        understood. Returns 404 with code not_enabled when search is not set
+        up.
       parameters:
         - { name: q, in: query, schema: { type: string }, description: "What to look for, in plain language. Required unless tag or kind is given." }
         - { name: tag, in: query, schema: { type: string }, description: "Without q: every picture with exactly this tag, newest folder first (mode is then \"tag\" and the response has total and offset)" }
@@ -300,6 +416,8 @@ paths:
         - { name: offset, in: query, schema: { type: integer, default: 0 }, description: "With tag or kind: how many results to skip" }
         - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 300 } }
         - { name: source, in: query, schema: { type: string }, description: "Only files in this source" }
+        - { name: sort, in: query, schema: { type: string, enum: [relevance, newest, oldest] }, description: "The order of the results, whatever the request says. Default: what the request asks for, else best match first." }
+        - { name: plain, in: query, schema: { type: string }, description: "Any value: answer at once by the rules, without asking the model. The response has canThink when the model could do more." }
       responses:
         "200":
           description: Results
@@ -309,9 +427,24 @@ paths:
                 type: object
                 properties:
                   query: { type: string }
-                  total: { type: integer, description: "With tag or kind: how many pictures match in all" }
-                  mode: { type: string, enum: [semantic, keyword, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched" }
+                  total: { type: integer, description: "How many pictures match in all" }
+                  mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, kind, or camera, and every such picture is listed." }
                   translated: { type: string, description: "The English form of a query asked in another language" }
+                  canThink: { type: boolean, description: "With plain: the model has not read this request; the same search without plain asks it" }
+                  understood:
+                    type: object
+                    description: What the request was taken to mean.
+                    properties:
+                      queries: { type: array, items: { type: string }, description: "What the pictures should show; empty when the request was only about time, kind, or camera" }
+                      when: { type: string, description: "The dates asked for, in words" }
+                      from: { type: string, format: date }
+                      to: { type: string, format: date, description: "The day after the last" }
+                      media: { type: string, enum: [video, screenshot, document] }
+                      camera: { type: string }
+                      sort: { type: string, enum: [relevance, newest, oldest] }
+                      smart: { type: boolean, description: "true: read by the model; false: by the rules" }
+                      ask: { type: string, description: "A question back to the user" }
+                      options: { type: array, items: { type: string }, description: "With ask: requests the user might have meant" }
                   items:
                     type: array
                     items:
@@ -324,7 +457,7 @@ paths:
                         score: { type: number, description: "Higher is better; comparable only within one response" }
                         copies: { type: integer, description: "How many files have this same content" }
                         stack: { $ref: "#/components/schemas/Stack" }
-                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
+                        taken: { $ref: "#/components/schemas/WallTime" }
         "400": { description: Missing q or invalid limit }
         "404": { description: Search is not set up }
   /shares:
@@ -414,7 +547,7 @@ paths:
                         file: { $ref: "#/components/schemas/File" }
                         caption: { type: string }
                         tags: { type: array, items: { type: string } }
-                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
+                        taken: { $ref: "#/components/schemas/WallTime" }
                         stack: { $ref: "#/components/schemas/Stack" }
         "404": { $ref: "#/components/responses/NotFound" }
   /search/explore:
@@ -736,6 +869,10 @@ components:
         id: { type: string }
         count: { type: integer, description: "Pictures in the stack" }
         cover: { type: boolean, description: "In folder listings and stack members: the picture to show for the stack" }
+    WallTime:
+      type: string
+      example: "2024-05-14T10:22:33"
+      description: A capture time as the wall clock where the picture was taken, without a zone. Show it as it is.
     Labels:
       type: object
       properties:

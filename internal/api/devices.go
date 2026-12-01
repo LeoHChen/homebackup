@@ -157,6 +157,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	s.devices.forget() // its media cookie stops working now
 	if s.Log != nil {
 		s.Log.Info("device revoked", "id", r.PathValue("id"), "by", PrincipalFrom(r.Context()).DeviceID)
 	}

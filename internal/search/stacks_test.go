@@ -94,7 +94,10 @@ func TestPairsToJudgeAndVerdicts(t *testing.T) {
 	put := func(sha string, after int, phase float64, size int64, tags ...string) {
 		t.Helper()
 		m := Meta{Taken: taken.Add(time.Duration(after) * time.Second), Look: lookOf(phase), Bytes: size}
-		if err := idx.Put(ctx, Entry{SHA256: sha, Labels: Labels{Caption: "c", Tags: tags}, IndexedAt: time.Now(), Meta: m}); err != nil {
+		if err := idx.Put(ctx, Entry{SHA256: sha, Labels: Labels{Caption: "c", Tags: tags}, IndexedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := idx.SetMeta(ctx, sha, m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -106,15 +109,12 @@ func TestPairsToJudgeAndVerdicts(t *testing.T) {
 	if err := idx.Put(ctx, Entry{SHA256: "solo", Labels: Labels{Caption: "c", Tags: []string{"beach"}}, IndexedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if need, _ := idx.NeedsMeta(ctx, "one"); need {
-		t.Error("a new entry has its meta")
-	}
-	// An entry from before looks were kept is read again.
-	if _, err := idx.db.Exec(`UPDATE media SET meta_done = 1 WHERE sha256 = 'four'`); err != nil {
+	// A file whose facts were read by an older version is read again.
+	if _, err := idx.db.Exec(`UPDATE file_meta SET ver = 1 WHERE sha256 = 'four'`); err != nil {
 		t.Fatal(err)
 	}
-	if need, _ := idx.NeedsMeta(ctx, "four"); !need {
-		t.Error("an entry with old meta should need it again")
+	if vers, err := idx.MetaVersions(ctx); err != nil || vers["one"] != MetaCurrent || vers["four"] >= MetaCurrent || vers["solo"] != 0 {
+		t.Errorf("MetaVersions = %v, %v", vers, err)
 	}
 
 	// Only "one"/"two" needs the model: "two"/"three" is settled by looks, the others cannot be one shot.

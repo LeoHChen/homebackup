@@ -1,7 +1,7 @@
 # Photos roadmap: a personal Google Photos on the home server
 
-Status: proposal (2026-11-30). Milestones are ordered by what unlocks the
-most; none has a date.
+Status: M0 and M1 are built, and the first part of M7 (2026-12-01). The
+remaining milestones are ordered by what unlocks the most; none has a date.
 
 ## Goal
 
@@ -12,8 +12,8 @@ up — with the photos, the index, and the models all at home.
 
 ## Principles
 
-- **One owner.** No accounts, no social features. Sharing is a link on the
-  home network or over Tailscale.
+- **One owner.** No accounts, no social features. Sharing is a view-only
+  link.
 - **Nothing leaves home.** Models run on a computer of yours (today: the
   LM Studio server). No cloud API is required for any feature.
 - **Files stay plain.** Photos are ordinary files in dated folders. Albums,
@@ -29,11 +29,14 @@ up — with the photos, the index, and the models all at home.
 |---|---|
 | Photos and videos stored as plain files, with trash and versions | Done |
 | Thumbnails for photos, RAW, and video | Done |
-| Caption, tags, and legible text for every photo and video | Built, in PR #19 |
-| Search in plain language; search box in the dashboard | Built, in PR #19 |
-| Explore page: word cloud, tag groups with covers, tag browsing | Built, in PR #19 |
-| Capture date, place, camera per photo in the index | Missing |
-| Timeline, map, people, albums, memories | Missing |
+| Caption, tags, and legible text for every photo and video | Done |
+| Search in plain language; search box in the dashboard | Done |
+| Requests read by the model: dates, kind, camera, order, questions back | Done |
+| Explore page: word cloud, tag groups with covers, tag browsing | Done |
+| Stacks of similar shots; view-only share links | Done |
+| Capture date, zone, GPS, camera, size, and duration per file in the index | Done |
+| Timeline across all sources, with a full-window viewer | Done |
+| Map, people, albums, memories | Missing |
 | iPhone photo backup | Designed (design.md step 3), not built |
 
 ## What Google Photos does, and what to do about it
@@ -44,9 +47,9 @@ not useful for one person at home, or needs generative models.
 | Area | Google Photos | Here |
 |---|---|---|
 | Backup | Phone backup, original or reduced quality, "Free up space" on the device, 30-day trash | Build (M2). Originals only. Trash and versions exist. |
-| Timeline | Date grid with a floating date while scrolling | Build (M1) |
-| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things and text: done. Dates and camera: M1. Places: M3. People: M4. |
-| Ask Photos | Conversational search and answers (Gemini, opt-in, still experimental) | Build (M7) with the local model |
+| Timeline | Date grid with a floating date while scrolling | Built (M1) |
+| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things, text, dates, cameras, and sorting: done. Places: M3. People: M4. |
+| Ask Photos | Conversational search and answers (Gemini, opt-in, still experimental) | Requests are read by the local model, which can ask back: built. Answers in words: M7. |
 | People and pets | Face groups: name, merge, hide, choose cover; pets with people | Build (M4) |
 | Places | Places collection | Build (M3), with a map |
 | Collections | Favorites, Screenshots, Documents, Videos, Recently added, Archive, Locked folder | Build: screenshots and documents exist as kinds; the rest in M5 |
@@ -64,32 +67,34 @@ legible text), and auto-built **Trips**.
 
 ## Milestones
 
-### M0. Search and Explore (built; deploy pending)
+### M0. Search and Explore (done)
 
-Captions, tags, embeddings, search, Explore. Remaining: merge PR #19 and
-release a signed build.
+Captions, tags, embeddings, search, Explore. A file of real requests with
+the pictures they must find (`homebackupd search-check`) guards the ranking
+when a model or a rule changes.
 
-### M1. Timeline: the Photos tab becomes the front door
+### M1. Timeline: the Photos tab is the front door (done)
 
-The largest gap. Everything later (memories, places, trips, date search)
-needs real capture metadata in the index.
+- **Metadata in the index:** capture time as the wall clock where the
+  picture was taken, its zone, GPS, camera, dimensions, duration. Read in
+  Go from EXIF (JPEG, HEIC, PNG, DNG) and from QuickTime and MP4 headers,
+  for every file, without the model server. A file without a date gets
+  one from its name, from the shots numbered next to it, or from its
+  dated folder, in that order, and the viewer says which.
+- **Timeline API:** month buckets with counts, then one month's tiles.
+  The page is laid out from the counts alone (square tiles), loads months
+  as they scroll into view, has a year scrubber, and shows a blurred
+  4 x 4 colour placeholder until a thumbnail arrives.
+- **Viewer:** the full window, next and previous by key or swipe, videos
+  and Live Photos playing in place, similar shots one click away, and an
+  info panel (date, camera, size, place, caption, tags).
+- **One library:** the timeline spans every source and shows each picture
+  once.
+- **Search by date and camera,** and in any order: "2024", "last summer",
+  "videos from June", "newest", a camera's name.
 
-- **Metadata in the index:** capture time (a UTC instant and the local
-  wall-clock time), GPS, camera, dimensions, duration. Read from EXIF
-  (JPEG, HEIC), QuickTime tags, and Takeout sidecars, in Go, with a fixed
-  order of preference. An undated file borrows the date of the shots
-  numbered next to it.
-- **Timeline API:** month buckets with counts, then one bucket's items.
-  The client scrolls virtually with known bucket heights, a date scrubber,
-  and tiny blurred placeholders (thumbhash) until thumbnails arrive.
-- **Viewer:** full-screen photo and video playback, next/previous, an info
-  panel (date, camera, place, caption, tags), Live Photos shown as one item.
-- **One library:** the timeline spans every photo source (My Files/Photos,
-  the iPhone source, the Takeout source).
-- **Search by date and camera:** "2024", "last summer", "iPhone 18".
-
-Size: large. Done when 40,000 items scroll smoothly on a phone and every
-photo shows its real date.
+Left for later: day headers and a justified (non-square) grid; Takeout
+sidecar places and descriptions (M2); zooming in the viewer.
 
 ### M2. Keep it current: iPhone backup and Google Takeout
 
@@ -165,9 +170,13 @@ Size: medium. Depends on M1; trips depend on M3.
 
 ### M7. Ask your photos
 
-- **Conversational search:** the local model turns "what did we eat in
-  Lisbon last May?" into filters (date, place, people, kind) plus a
-  semantic query, then answers with the photos it used.
+- **Conversational search (first part built):** the local model turns
+  "what did we eat on the trip last May?" into a plan: what the pictures
+  show, in up to three phrasings, plus dates, kind, camera, and order. It
+  asks a question back when the request depends on something the library
+  cannot know. Still to do: place and people filters (after M3 and M4),
+  follow-up questions that remember the conversation, and answers in
+  words that cite the photos used.
 - **Better matching:** add an image embedding model (SigLIP 2 family) for
   "find similar" and for things captions miss; replace the text embedding
   model with a multilingual one so Chinese queries need no translation.
@@ -183,9 +192,10 @@ Size: medium. Depends on M1, M3, M4 for the filters to mean anything.
   bulk work must not compete with it on the external drive. Indexers
   should read through the server or run when it is idle.
 - **Search quality:** keep a small set of real queries with expected
-  photos, and run it when a model or the ranking changes.
-- **Index schema:** `search.db` grows tables for metadata, places, faces,
-  people, and albums. Albums, names, and favorites are not derivable, so
+  photos, and run it when a model or the ranking changes
+  (`homebackupd search-check`, built).
+- **Index schema:** `search.db` has a table for file metadata and grows
+  tables for places, faces, people, and albums. Albums, names, and favorites are not derivable, so
   that part must be backed up with the catalog.
 
 ## Sources

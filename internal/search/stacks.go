@@ -68,11 +68,12 @@ func PairOf(a, b string) Pair {
 	return Pair{a, b}
 }
 
-// neighbours returns the dated items in the order they were taken.
+// dated returns the photos that say when they were taken, in that order. A
+// video is never one of several tries at a picture.
 func (s *snapshot) dated() []*doc {
 	var dated []*doc
 	for i := range s.docs {
-		if d := &s.docs[i]; !d.meta.Taken.IsZero() {
+		if d := &s.docs[i]; !d.meta.Taken.IsZero() && !d.meta.Video {
 			dated = append(dated, d)
 		}
 	}
@@ -306,4 +307,26 @@ func lookAlike(a, b []byte) (structure, color float64, ok bool) {
 	}
 	diff /= float64(lookColor*lookColor*3) * 255
 	return ab / math.Sqrt(aa*bb), 1 - 4*diff, true
+}
+
+// Placeholder returns a 4 x 4 grid of RGB colours (48 bytes) cut down from
+// a look: enough to paint a blurred stand-in before the thumbnail arrives.
+func Placeholder(look []byte) []byte {
+	if len(look) != lookLen {
+		return nil
+	}
+	col := look[lookGrid*lookGrid:]
+	out := make([]byte, 0, 48)
+	for y := 0; y < lookColor; y += 2 {
+		for x := 0; x < lookColor; x += 2 {
+			for c := 0; c < 3; c++ {
+				sum := 0
+				for _, o := range [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+					sum += int(col[((y+o[1])*lookColor+x+o[0])*3+c])
+				}
+				out = append(out, byte(sum/4))
+			}
+		}
+	}
+	return out
 }

@@ -99,10 +99,10 @@ func run() error {
 		fmt.Printf("dashboard at %s to pair a web browser.\n", dashboardURL(cfg, cfg.TLSMode() != "off"))
 		fmt.Println("Once one device is paired, it can issue codes for the others.")
 		return nil
-	case args[0] == "index" && len(args) == 1:
+	case args[0] == "index" && len(args) == 1, args[0] == "search-check" && len(args) == 2:
 		// Handled below, once the sources are registered.
 	default:
-		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair | index]")
+		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair | index | search-check <file>]")
 	}
 
 	eng := engine.New(st, cat, cfg.Retention, log)
@@ -154,10 +154,16 @@ func run() error {
 			workers = 2
 		}
 		searchAPI = &api.Search{
-			Service: &search.Service{Index: idx, LLM: llm, Log: log},
+			Service: &search.Service{Index: idx, LLM: llm, Log: log, Engine: eng},
 			Indexer: &search.Indexer{Index: idx, LLM: llm, Thumbs: thumbGen, Engine: eng, Log: log, Workers: workers},
 		}
 		log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
+	}
+	if flag.Arg(0) == "search-check" {
+		if searchAPI == nil {
+			return errors.New(`photo search is not set up: add a "search" section to the configuration file`)
+		}
+		return runSearchCheck(context.Background(), searchAPI.Service, cat, flag.Arg(1))
 	}
 	if flag.Arg(0) == "index" {
 		if searchAPI == nil {
