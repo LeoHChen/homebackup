@@ -214,6 +214,9 @@ A single `homebackup.json` (path via `-config`), e.g.:
 3. **Apple apps**: iPhone photo backup, Mac menu bar app, icloud-local.
 4. **Local primary**: encrypted off-site push, scrub, alerts.
 
+Photos has its own roadmap, from search to people and memories:
+[photos-roadmap.md](photos-roadmap.md).
+
 ## 9. Open questions
 
 - Off-site target for step 4 (Google Drive itself, Backblaze B2, or S3).

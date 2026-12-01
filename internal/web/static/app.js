@@ -303,7 +303,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, search: renderSearch, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, search: renderSearch, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 
@@ -758,7 +758,7 @@ async function showLabels(el, f, known) {
   if (!l || (!l.caption && !(l.tags || []).length)) return;
   el.replaceChildren(
     l.caption ? h('p', null, l.caption) : null,
-    (l.tags || []).length ? h('div', { class: 'tagchips' }, l.tags.map(t => h('button', { onclick: () => { closeModal(); nav('search', { q: t }); } }, t))) : null,
+    (l.tags || []).length ? h('div', { class: 'tagchips' }, l.tags.map(t => h('button', { onclick: () => { closeModal(); nav('search', { tag: t }); } }, t))) : null,
     l.text ? h('p', { class: 'hint', style: 'margin-top:8px' }, 'Text in the picture: ' + l.text) : null);
 }
 
@@ -770,7 +770,42 @@ function searchProgress(st) {
   return parts.join(' · ');
 }
 
+const PAGE = 120;
+function resultTile(it, files) {
+  const f = it.file;
+  const img = h('img', { alt: it.caption || f.name, loading: 'lazy' });
+  const tile = h('div', { class: 'tile', title: f.path, onclick: () => preview(f, { labels: it, siblings: files }) },
+    h('div', { class: 'thumb' }, img),
+    h('div', { class: 'cap desc' }, it.caption || f.name));
+  lazyThumb(img, f.id, 'small');
+  return tile;
+}
+
+// Every picture with one tag (or of one kind), a page at a time.
+async function renderTag(params, main) {
+  const tag = params.get('tag') || '', kind = params.get('kind') || '';
+  const title = tag || (KIND_NAMES[kind] || kind);
+  const info = h('p', { class: 'hint' }, 'Loading…');
+  const grid = h('div', { class: 'grid' });
+  const more = h('div', { class: 'more-row' });
+  main.replaceChildren(pageHead(title, h('a', { href: '#/explore', class: 'small' }, '← Explore')), info, grid, more);
+  const files = [];
+  let offset = 0;
+  const load = async () => {
+    more.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    const r = await api('GET', '/search?limit=' + PAGE + '&offset=' + offset + (tag ? '&tag=' + encodeURIComponent(tag) : '') + (kind ? '&kind=' + encodeURIComponent(kind) : ''));
+    const items = r.items || [];
+    items.forEach(it => files.push(it.file));
+    grid.append(...items.map(it => resultTile(it, files)));
+    offset += items.length;
+    info.textContent = r.total ? r.total.toLocaleString() + (r.total === 1 ? ' picture' : ' pictures') + ', newest folder first' : 'Nothing here.';
+    more.replaceChildren(offset < r.total ? h('button', { onclick: () => load().catch(e => toast(friendly(e), 'err')) }, 'Show more (' + (r.total - offset).toLocaleString() + ' left)') : '');
+  };
+  await load();
+}
+
 async function renderSearch(params, main) {
+  if (!params.get('q') && (params.get('tag') || params.get('kind'))) return renderTag(params, main);
   const q = (params.get('q') || '').trim();
   const input = h('input', { type: 'search', value: q, placeholder: 'Describe what you are looking for: "kids at the beach", "birthday cake", "receipt"', 'aria-label': 'Search photos' });
   const form = h('form', { class: 'search-big', onsubmit: e => { e.preventDefault(); const v = input.value.trim(); nav('search', v ? { q: v } : null); } },
@@ -792,7 +827,8 @@ async function renderSearch(params, main) {
   if (!q) {
     const tags = st.topTags || [];
     body.replaceChildren(tags.length
-      ? h('div', null, h('h3', null, 'Common in your photos'), h('div', { class: 'tagchips' }, tags.map(t => h('button', { onclick: () => nav('search', { q: t.tag }) }, t.tag, h('span', { class: 'n' }, t.count.toLocaleString())))))
+      ? h('div', null, h('h3', null, 'Common in your photos'), h('div', { class: 'tagchips' }, tags.map(t => h('button', { onclick: () => nav('search', { tag: t.tag }) }, t.tag, h('span', { class: 'n' }, t.count.toLocaleString())))),
+          h('p', { class: 'hint', style: 'margin-top:12px' }, h('a', { href: '#/explore' }, 'Explore everything →')))
       : h('div', { class: 'empty' }, 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
     return;
   }
@@ -808,15 +844,97 @@ async function renderSearch(params, main) {
     return;
   }
   const files = items.map(it => it.file);
-  body.replaceChildren(h('div', { class: 'grid' }, items.map(it => {
-    const f = it.file;
-    const img = h('img', { alt: it.caption || f.name, loading: 'lazy' });
-    const tile = h('div', { class: 'tile', title: f.path, onclick: () => preview(f, { labels: it, siblings: files }) },
-      h('div', { class: 'thumb' }, img),
-      h('div', { class: 'cap desc' }, it.caption || f.name));
-    lazyThumb(img, f.id, 'small');
-    return tile;
-  })));
+  body.replaceChildren(h('div', { class: 'grid' }, items.map(it => resultTile(it, files))));
+}
+
+// ---------- explore ----------
+const CATEGORY_NAMES = { people: 'People', places: 'Places', nature: 'Nature', food: 'Food & drink', animals: 'Animals', activities: 'Activities & events', things: 'Things', documents: 'Documents & screens' };
+const KIND_NAMES = { screenshot: 'Screenshots', document: 'Documents' };
+
+// Places words on a spiral from the middle outwards, biggest first, each at
+// the first spot where it overlaps nothing. Returns the words that fit.
+function layoutCloud(words, W, H, measure) {
+  const placed = [];
+  const pad = 5, STEPS = 4000;
+  for (const w of words) {
+    const tw = measure(w.text, w.size), th = w.size;
+    // An ellipse the shape of the box: r grows with the square root of the
+    // step, so the steps cover the area evenly.
+    for (let t = 0; t < STEPS; t++) {
+      const a = 0.35 * t, r = (H / 2) * Math.sqrt(t / STEPS);
+      const x = W / 2 + r * (W / H) * Math.cos(a) - tw / 2, y = H / 2 + r * Math.sin(a) - th / 2;
+      if (x < 6 || y < 6 || x + tw > W - 6 || y + th > H - 6) continue;
+      if (placed.some(p => x < p.x + p.w + pad && x + tw + pad > p.x && y < p.y + p.h + pad && y + th + pad > p.y)) continue;
+      placed.push({ ...w, x, y, w: tw, h: th });
+      break;
+    }
+  }
+  return placed;
+}
+
+function wordCloud(words, width) {
+  const W = Math.max(280, Math.floor(width)), H = W < 560 ? 360 : Math.min(460, Math.round(W * 0.42));
+  const box = h('div', { class: 'cloud', style: 'height:' + H + 'px' });
+  if (!words.length) return box;
+  const max = words[0].count, min = words[words.length - 1].count;
+  const big = W < 560 ? 40 : 58, small = W < 560 ? 12 : 13;
+  // Size by the square root of the count, so a word's area tracks how common it is.
+  const scale = c => small + (big - small) * (max === min ? 1 : (Math.sqrt(c) - Math.sqrt(min)) / (Math.sqrt(max) - Math.sqrt(min)));
+  const ctx = document.createElement('canvas').getContext('2d');
+  const font = getComputedStyle(document.body).fontFamily;
+  const measure = (text, size) => { ctx.font = '600 ' + size + 'px ' + font; return ctx.measureText(text).width; };
+  const placed = layoutCloud(words.map((w, i) => ({ text: w.tag, count: w.count, size: Math.round(scale(w.count)), i })), W, H, measure);
+  for (const p of placed) {
+    box.append(h('a', {
+      style: 'left:' + p.x.toFixed(1) + 'px;top:' + p.y.toFixed(1) + 'px;font-size:' + p.size + 'px;color:var(--cloud-' + (p.i % 5 + 1) + ')',
+      title: p.count.toLocaleString() + ' pictures',
+      onclick: () => nav('search', { tag: p.text }),
+    }, p.text));
+  }
+  return box;
+}
+
+async function renderExplore(params, main) {
+  main.replaceChildren(pageHead('Explore'), h('p', { class: 'muted' }, 'Loading…'));
+  let r;
+  try { r = await api('GET', '/search/explore'); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    main.replaceChildren(pageHead('Explore'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+      ? 'Explore needs photo search. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
+      : 'This server is too old for Explore. Update homebackupd.'));
+    return;
+  }
+  if (!r.indexed) {
+    main.replaceChildren(pageHead('Explore'), h('div', { class: 'empty' }, 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
+    return;
+  }
+  const tile = (label, count, cover, onclick) => {
+    const img = cover ? h('img', { alt: label, loading: 'lazy' }) : null;
+    if (img) lazyThumb(img, cover.id, 'small');
+    return h('a', { class: 'explore-tile', onclick }, img, h('div', { class: 'label' }, label, h('small', null, count.toLocaleString())));
+  };
+  const head = pageHead('Explore', h('span', { class: 'hint' }, r.indexed.toLocaleString() + ' photos and videos described'));
+  const cloudSlot = h('div');
+  const groups = (r.groups || []).map(g => h('div', { class: 'explore-group' },
+    h('h3', null, CATEGORY_NAMES[g.category] || g.category),
+    h('div', { class: 'explore-row' }, g.tags.map(t => tile(t.tag, t.count, t.cover, () => nav('search', { tag: t.tag }))))));
+  const kinds = (r.kinds || []).length ? h('div', { class: 'explore-group' },
+    h('h3', null, 'Types'),
+    h('div', { class: 'explore-row' }, r.kinds.map(k => tile(KIND_NAMES[k.kind] || k.kind, k.count, k.cover, () => nav('search', { kind: k.kind }))))) : null;
+  main.replaceChildren(head, cloudSlot, ...groups, kinds,
+    groups.length ? null : h('p', { class: 'hint' }, 'Groups such as People, Places, and Food appear here once the server has sorted the tags.'));
+  // The cloud is laid out for the width it gets, and again when that changes.
+  let lastW = 0;
+  const draw = () => {
+    const w = cloudSlot.clientWidth;
+    if (!w || Math.abs(w - lastW) < 40) return;
+    lastW = w;
+    cloudSlot.replaceChildren(wordCloud(r.words || [], w));
+  };
+  draw();
+  const onResize = () => { if (cloudSlot.isConnected) draw(); else window.removeEventListener('resize', onResize); };
+  window.addEventListener('resize', onResize);
 }
 
 // ---------- devices ----------

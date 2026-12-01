@@ -65,6 +65,9 @@ func (ix *Indexer) Run(ctx context.Context) {
 			}
 			ix.Log.Warn("photo index: pass stopped, will retry", "err", err)
 			wait = 5 * time.Minute
+		} else if _, err := ix.Categorize(ctx); err != nil && ctx.Err() == nil {
+			// The Explore page then shows fewer groups; search is unaffected.
+			ix.Log.Warn("photo index: cannot sort tags into categories, will retry", "err", err)
 		}
 		select {
 		case <-ctx.Done():

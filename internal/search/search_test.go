@@ -106,7 +106,18 @@ func (f *fakeModels) handler() http.Handler {
 		} else {
 			var text string
 			_ = json.Unmarshal(req.Messages[0].Content, &text)
-			if strings.Contains(text, "狗") {
+			if strings.Contains(text, "exactly one category") {
+				// Knows a few tags, forgets "grass", and invents a category for "red".
+				known := map[string]string{"beach": "places", "sunset": "nature", "dog": "animals", "meadow": "nature", "receipt": "documents", "document": "documents", "red": "colours"}
+				items := []map[string]string{}
+				for _, tag := range strings.Split(text[strings.LastIndex(text, "Tags:\n")+6:], "\n") {
+					if c, ok := known[tag]; ok {
+						items = append(items, map[string]string{"tag": tag, "category": c})
+					}
+				}
+				b, _ := json.Marshal(map[string]any{"items": items})
+				reply = string(b)
+			} else if strings.Contains(text, "狗") {
 				reply = `"dog"`
 			} else {
 				reply = "unknown"
@@ -308,6 +319,76 @@ func TestCenteredRanking(t *testing.T) {
 	}
 	if res, _ := e.svc.Search(ctx, "airplane cockpit", 100); len(res.Hits) != 0 {
 		t.Errorf("a query nothing matches returned %d hits (top %.2f)", len(res.Hits), res.Hits[0].Score)
+	}
+}
+
+func TestOverviewAndCategories(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	for i := range 3 {
+		e.put(t, fmt.Sprintf("r%d.png", i), pngOf(red, i))
+	}
+	for i := range 2 {
+		e.put(t, fmt.Sprintf("g%d.png", i), pngOf(green, i))
+		e.put(t, fmt.Sprintf("b%d.png", i), pngOf(blue, i))
+	}
+	if n, err := e.ix.Pass(ctx); err != nil || n != 7 {
+		t.Fatalf("Pass = %d, %v", n, err)
+	}
+	ov, err := e.idx.Overview(ctx, 100)
+	if err != nil || ov.Indexed != 7 {
+		t.Fatalf("overview = %+v, %v", ov, err)
+	}
+	// Most common first; before sorting no tag has a category.
+	if ov.Tags[0].Count != 3 || ov.Tags[0].Category != "" || len(ov.Tags[0].Covers) != 3 {
+		t.Fatalf("first tag = %+v", ov.Tags[0])
+	}
+	covers := map[string]string{}
+	for _, tg := range ov.Tags {
+		covers[tg.Tag] = tg.Covers[0]
+	}
+	// Tags of the same three pictures get different covers.
+	if covers["sunset"] == covers["beach"] || covers["beach"] == covers["red"] {
+		t.Errorf("covers repeat: %v", covers)
+	}
+	if len(ov.Kinds) != 1 || ov.Kinds[0].Kind != "document" || ov.Kinds[0].Count != 2 {
+		t.Errorf("kinds = %+v", ov.Kinds)
+	}
+
+	n, err := e.ix.Categorize(ctx)
+	if err != nil || n != len(ov.Tags) {
+		t.Fatalf("Categorize = %d, %v; want %d", n, err, len(ov.Tags))
+	}
+	cats, _ := e.idx.TagCategories(ctx)
+	for tag, want := range map[string]string{"beach": "places", "dog": "animals", "receipt": "documents",
+		"grass": "other", // the model left it out
+		"red":   "other", // the model made a category up
+	} {
+		if cats[tag] != want {
+			t.Errorf("category of %q = %q, want %q", tag, cats[tag], want)
+		}
+	}
+	// Everything has an answer now, so the model is not asked again.
+	if n, err := e.ix.Categorize(ctx); err != nil || n != 0 {
+		t.Errorf("second Categorize = %d, %v", n, err)
+	}
+
+	hits, err := e.idx.WithTag(ctx, " Dog ", "")
+	if err != nil || len(hits) != 2 {
+		t.Errorf("WithTag(dog) = %d hits, %v", len(hits), err)
+	}
+	if hits, _ := e.idx.WithTag(ctx, "", "document"); len(hits) != 2 {
+		t.Errorf("WithTag(kind document) = %d hits", len(hits))
+	}
+	// Singular and plural are one tag.
+	if hits, _ := e.idx.WithTag(ctx, "dogs", ""); len(hits) != 2 {
+		t.Errorf("WithTag(dogs) = %d hits, want the 2 tagged dog", len(hits))
+	}
+	if c := canonicalTags([]doc{{labels: Labels{Tags: []string{"mountains", "glass"}}}, {labels: Labels{Tags: []string{"mountains", "mountain", "glasses"}}}, {labels: Labels{Tags: []string{"glass", "bus"}}}}); c["mountain"] != "mountains" || len(c) != 1 { // glass and glasses are different things
+		t.Errorf("canonicalTags = %v", c)
+	}
+	if hits, _ := e.idx.WithTag(ctx, "do", ""); len(hits) != 0 {
+		t.Errorf("a tag matches whole, not by prefix: %d hits", len(hits))
 	}
 }
 

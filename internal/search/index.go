@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS media (
 	attempts     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS media_indexed ON media (indexed_at);
+CREATE TABLE IF NOT EXISTS tag_categories (
+	tag      TEXT PRIMARY KEY,
+	category TEXT NOT NULL
+);
 `
 
 // maxAttempts is how often a file that the model cannot describe is retried.

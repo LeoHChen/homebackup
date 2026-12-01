@@ -294,7 +294,10 @@ paths:
         English first. Returns 404 with code not_enabled when search is not
         set up.
       parameters:
-        - { name: q, in: query, required: true, schema: { type: string }, description: "What to look for, in plain language" }
+        - { name: q, in: query, schema: { type: string }, description: "What to look for, in plain language. Required unless tag or kind is given." }
+        - { name: tag, in: query, schema: { type: string }, description: "Without q: every picture with exactly this tag, newest folder first (mode is then \"tag\" and the response has total and offset)" }
+        - { name: kind, in: query, schema: { type: string, enum: [photo, screenshot, document, other] }, description: "Without q: every picture of this kind" }
+        - { name: offset, in: query, schema: { type: integer, default: 0 }, description: "With tag or kind: how many results to skip" }
         - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 300 } }
         - { name: source, in: query, schema: { type: string }, description: "Only files in this source" }
       responses:
@@ -306,7 +309,8 @@ paths:
                 type: object
                 properties:
                   query: { type: string }
-                  mode: { type: string, enum: [semantic, keyword], description: "keyword: the model server did not answer, so only words in the descriptions were matched" }
+                  total: { type: integer, description: "With tag or kind: how many pictures match in all" }
+                  mode: { type: string, enum: [semantic, keyword, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched" }
                   translated: { type: string, description: "The English form of a query asked in another language" }
                   items:
                     type: array
@@ -320,6 +324,43 @@ paths:
                         score: { type: number, description: "Higher is better; comparable only within one response" }
                         copies: { type: integer, description: "How many files have this same content" }
         "400": { description: Missing q or invalid limit }
+        "404": { description: Search is not set up }
+  /search/explore:
+    get:
+      summary: What is in the library, for browsing
+      description: |
+        The most common tags as a word cloud, and the tags the model has
+        sorted into categories, each with a cover file to show as a tile.
+        Returns 404 with code not_enabled when search is not set up.
+      responses:
+        "200":
+          description: Overview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  indexed: { type: integer }
+                  words:
+                    type: array
+                    items: { type: object, properties: { tag: { type: string }, count: { type: integer } } }
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category: { type: string, enum: [people, places, nature, food, animals, activities, things, documents] }
+                        tags:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              tag: { type: string }
+                              count: { type: integer }
+                              cover: { $ref: "#/components/schemas/File" }
+                  kinds:
+                    type: array
+                    items: { type: object, properties: { kind: { type: string }, count: { type: integer }, cover: { $ref: "#/components/schemas/File" } } }
         "404": { description: Search is not set up }
   /search/status:
     get:

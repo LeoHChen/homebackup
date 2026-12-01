@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
@@ -39,6 +40,7 @@ func (s *Server) searchRoutes(mux *http.ServeMux) {
 	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
 	h("GET /api/v1/search", s.search)
 	h("GET /api/v1/search/status", s.searchStatus)
+	h("GET /api/v1/search/explore", s.searchExplore)
 	h("GET /api/v1/files/{id}/labels", s.fileLabels)
 }
 
@@ -95,6 +97,10 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		limit = min(n, maxSearchLimit)
+	}
+	if q.Get("q") == "" && (q.Get("tag") != "" || q.Get("kind") != "") {
+		s.browseTag(w, r, limit)
+		return
 	}
 	// Ask for more than limit: some hits are files that were deleted since.
 	res, err := s.Search.Service.Search(r.Context(), q.Get("q"), limit*2)
@@ -153,6 +159,153 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		out["translated"] = res.Translated
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// browseTag serves GET /search?tag=&kind=&limit=&offset=: every picture
+// with exactly that tag (or of that kind), newest path first. Photo folders
+// are named by date, so this is close to newest picture first.
+func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
+	q := r.URL.Query()
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must not be negative")
+			return
+		}
+		offset = n
+	}
+	hits, err := s.Search.Service.Index.WithTag(r.Context(), q.Get("tag"), q.Get("kind"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	shas := make([]string, len(hits))
+	for i, h := range hits {
+		shas[i] = h.SHA256
+	}
+	files, err := s.Engine.Catalog.LiveFilesBySHA256(r.Context(), shas)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	src := q.Get("source")
+	all := make([]SearchItemJSON, 0, len(hits))
+	for _, h := range hits {
+		var f *catalog.File
+		copies := 0
+		for i := range files[h.SHA256] {
+			c := &files[h.SHA256][i]
+			if src != "" && c.Source != src {
+				continue
+			}
+			copies++
+			if f == nil {
+				f = c
+			}
+		}
+		if f == nil {
+			continue
+		}
+		tags := h.Tags
+		if tags == nil {
+			tags = []string{}
+		}
+		all = append(all, SearchItemJSON{File: fileJSON(*f), Caption: h.Caption, Tags: tags, Text: h.Text, Copies: copies})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].File.Path > all[j].File.Path })
+	total := len(all)
+	all = all[min(offset, total):]
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	parents := s.parents(r)
+	for i := range all {
+		all[i].File = parents.fill(all[i].File)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mode": "tag", "tag": q.Get("tag"), "kind": q.Get("kind"), "total": total, "offset": offset, "items": all})
+}
+
+// ExploreTagJSON is one tile on the Explore page.
+type ExploreTagJSON struct {
+	Tag   string    `json:"tag"`
+	Count int       `json:"count"`
+	Cover *FileJSON `json:"cover,omitempty"`
+}
+
+// ExploreGroupJSON is one row of tiles: a category of tags.
+type ExploreGroupJSON struct {
+	Category string           `json:"category"`
+	Tags     []ExploreTagJSON `json:"tags"`
+}
+
+const (
+	exploreWords   = 150 // words in the cloud
+	exploreTop     = 300 // tags considered for the groups
+	exploreTiles   = 18  // tiles per group
+	exploreMinTile = 3   // a tag on fewer pictures is not worth a tile
+)
+
+// searchExplore serves GET /search/explore: what is in the library, as a
+// word cloud and as groups of tags with a cover picture each.
+func (s *Server) searchExplore(w http.ResponseWriter, r *http.Request) {
+	if s.Search == nil {
+		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
+		return
+	}
+	ov, err := s.Search.Service.Index.Overview(r.Context(), exploreTop)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	// Which tags get a tile, then one lookup for all their covers.
+	byCat := map[string][]search.TagInfo{}
+	var covers []string
+	for _, t := range ov.Tags {
+		c := t.Category
+		if c == "" || c == "other" || t.Count < exploreMinTile || len(byCat[c]) >= exploreTiles {
+			continue
+		}
+		byCat[c] = append(byCat[c], t)
+		covers = append(covers, t.Covers...)
+	}
+	for _, k := range ov.Kinds {
+		covers = append(covers, k.Covers...)
+	}
+	files, err := s.Engine.Catalog.LiveFilesBySHA256(r.Context(), covers)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	cover := func(shas []string) *FileJSON {
+		for _, sha := range shas {
+			if fs := files[sha]; len(fs) > 0 {
+				j := fileJSON(fs[0])
+				return &j
+			}
+		}
+		return nil
+	}
+	words := make([]search.TagCount, 0, exploreWords)
+	for _, t := range ov.Tags[:min(len(ov.Tags), exploreWords)] {
+		words = append(words, search.TagCount{Tag: t.Tag, Count: t.Count})
+	}
+	groups := []ExploreGroupJSON{}
+	for _, c := range search.Categories {
+		if len(byCat[c]) == 0 {
+			continue
+		}
+		g := ExploreGroupJSON{Category: c}
+		for _, t := range byCat[c] {
+			g.Tags = append(g.Tags, ExploreTagJSON{Tag: t.Tag, Count: t.Count, Cover: cover(t.Covers)})
+		}
+		groups = append(groups, g)
+	}
+	kinds := []map[string]any{}
+	for _, k := range ov.Kinds {
+		kinds = append(kinds, map[string]any{"kind": k.Kind, "count": k.Count, "cover": cover(k.Covers)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"indexed": ov.Indexed, "words": words, "groups": groups, "kinds": kinds})
 }
 
 // fileLabels serves GET /files/{id}/labels: the description of one file,

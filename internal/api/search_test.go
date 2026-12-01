@@ -113,9 +113,49 @@ func TestSearchEndpoint(t *testing.T) {
 		t.Errorf("labels of an undescribed file = %d, want 404", resp.StatusCode)
 	}
 
+	// Browse by tag: exact tag, newest path first, paged.
+	_, body = e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": "a4", "path": "2026/12/IMG_4.JPG"}, []byte("another beach"))
+	put(decode[FileJSON](t, body).SHA256, "A dog on a beach.", "beach", "dog")
+	var page struct {
+		Total int              `json:"total"`
+		Items []SearchItemJSON `json:"items"`
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?tag=beach&limit=1", "admin", nil, nil)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].File.Path != "2026/12/IMG_4.JPG" {
+		t.Errorf("tag page 1 = %s", b)
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?tag=beach&limit=1&offset=1&source=iphone", "admin", nil, nil)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].File.Path != "2026/11/IMG_1.JPG" {
+		t.Errorf("tag page 2 = %s", b)
+	}
+	if resp, _ := e.req(t, "GET", "/api/v1/search?tag=beach&offset=-1", "admin", nil, nil); resp.StatusCode != 400 {
+		t.Errorf("negative offset = %d", resp.StatusCode)
+	}
+
+	// Explore: the cloud has every tag; groups hold sorted tags that are common enough.
+	if err := idx.SetTagCategories(ctx, map[string]string{"beach": "places", "dog": "animals", "sand": "other"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, b = e.req(t, "GET", "/api/v1/search/explore", "admin", nil, nil)
+	var ex struct {
+		Indexed int                `json:"indexed"`
+		Words   []search.TagCount  `json:"words"`
+		Groups  []ExploreGroupJSON `json:"groups"`
+	}
+	if err := json.Unmarshal(b, &ex); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("explore = %d %s", resp.StatusCode, b)
+	}
+	if ex.Indexed != 4 || len(ex.Words) != 6 || ex.Words[0].Tag != "beach" || ex.Words[0].Count != 3 {
+		t.Errorf("explore words = %+v", ex.Words)
+	}
+	// "beach" is on 3 items (one has no file left); "dog" is on 1, too few for a tile.
+	if len(ex.Groups) != 1 || ex.Groups[0].Category != "places" || len(ex.Groups[0].Tags) != 1 || ex.Groups[0].Tags[0].Cover == nil {
+		t.Errorf("explore groups = %s", b)
+	}
+
 	resp, b = e.req(t, "GET", "/api/v1/search/status", "admin", nil, nil)
 	st := decode[map[string]any](t, b)
-	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(3) || len(st["topTags"].([]any)) == 0 {
+	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(4) || len(st["topTags"].([]any)) == 0 {
 		t.Errorf("status = %s", b)
 	}
 }
@@ -128,5 +168,8 @@ func TestSearchNotSetUp(t *testing.T) {
 	}
 	if resp, _ := e.req(t, "GET", "/api/v1/search?q=beach", "admin", nil, nil); resp.StatusCode != 404 {
 		t.Fatalf("search without setup = %d, want 404", resp.StatusCode)
+	}
+	if resp, _ := e.req(t, "GET", "/api/v1/search/explore", "admin", nil, nil); resp.StatusCode != 404 {
+		t.Fatalf("explore without setup = %d, want 404", resp.StatusCode)
 	}
 }

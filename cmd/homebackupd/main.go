@@ -309,6 +309,9 @@ func runIndex(ctx context.Context, ix *search.Indexer, log *slog.Logger) error {
 		case err != nil:
 			return err
 		case n == 0:
+			if _, err := ix.Categorize(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("cannot sort tags into categories; the server retries when it runs", "err", err)
+			}
 			log.Info("photo index is up to date")
 			return nil
 		}

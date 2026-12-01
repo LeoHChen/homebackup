@@ -298,6 +298,70 @@ func (c *Client) Translate(ctx context.Context, q string) (string, error) {
 	return out, nil
 }
 
+const categorizePrompt = `These are tags from a personal photo library. Put each tag in exactly one category:
+- "people": people and how they appear (person, family, selfie, group, child, portrait, smiling)
+- "places": kinds of places and settings (city, street, restaurant, beach, museum, home, indoor, outdoor)
+- "nature": landscape, plants, weather, sky, seasons, time of day
+- "food": food and drink
+- "animals": animals and pets
+- "activities": what people do and events (hiking, travel, party, sports, concert, wedding)
+- "things": objects, vehicles, clothing, furniture, buildings, colors
+- "documents": documents, screenshots, text, charts, signs
+- "other": anything else, including moods and photo styles
+Reply with JSON: {"items": [{"tag": "...", "category": "..."}]} with one entry per tag, the tags spelled exactly as given.
+
+Tags:
+`
+
+// Categorize sorts tags into the Categories.
+func (c *Client) Categorize(ctx context.Context, tags []string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	schema := map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name": "categories", "strict": true,
+			"schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{"items": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"tag":      map[string]any{"type": "string"},
+							"category": map[string]any{"type": "string", "enum": Categories},
+						},
+						"required": []string{"tag", "category"}, "additionalProperties": false,
+					},
+				}},
+				"required": []string{"items"}, "additionalProperties": false,
+			},
+		},
+	}
+	content, err := c.chat(ctx, []chatMessage{{Role: "user", Content: categorizePrompt + strings.Join(tags, "\n")}}, 30*len(tags)+200, schema)
+	if err != nil {
+		return nil, err
+	}
+	s := strings.TrimSpace(content)
+	if i, j := strings.Index(s, "{"), strings.LastIndex(s, "}"); i >= 0 && j > i {
+		s = s[i : j+1]
+	}
+	var out struct {
+		Items []struct {
+			Tag      string `json:"tag"`
+			Category string `json:"category"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("model reply is not the expected JSON: %s", snippet([]byte(content)))
+	}
+	cats := make(map[string]string, len(out.Items))
+	for _, it := range out.Items {
+		cats[strings.ToLower(strings.TrimSpace(it.Tag))] = it.Category
+	}
+	return cats, nil
+}
+
 // Embedding prefixes: nomic-embed models are trained with task prefixes and
 // rank noticeably worse without them.
 func (c *Client) prefixes() (doc, query string) {

@@ -205,6 +205,10 @@ The dashboard shows:
   rename, delete.
 - **Search:** the box at the top of the menu finds photos and videos by
   what is in them, once [search is set up](#search-photos-by-description).
+- **Explore:** what is in your library at a glance: a word cloud of the
+  most common tags, and groups such as People, Places, Food, and Animals
+  with a cover picture for each tag. Click a word or a tile to see every
+  picture with that tag.
 - **Devices:** every paired phone, Mac, and browser, with **Add a device**
   to get a pairing code, and **Revoke** to sign one out.
 - **Activity:** the most recent server log lines.
@@ -373,6 +377,10 @@ What to expect:
   library and files in hidden folders are skipped.
 - **Search in any language.** Captions are written in English; a query in
   another language is translated first.
+- **Explore groups** come from the same model: after describing, it sorts
+  the 300 most common tags into People, Places, Nature, Food, Animals,
+  Activities, Things, and Documents. Until then Explore shows the word
+  cloud only.
 - **If the model server is off**, search still works on the words in the
   captions and tags.
 - Descriptions belong to a file's content, so moving, renaming, or having
@@ -502,6 +510,12 @@ best match first, one item per distinct picture. `mode` is `semantic`, or
 reports whether search is set up, how many items are described, and the
 most common tags. `GET /api/v1/files/{id}/labels` returns one file's
 caption and tags (404 until it is described).
+
+`GET /api/v1/search?tag=<tag>&limit=&offset=` (or `kind=screenshot|document`)
+lists every picture with exactly that tag, newest folder first, with
+`total` for paging. `GET /api/v1/search/explore` returns the word cloud
+(`words`), the tag groups with a cover file each (`groups`), and the
+counts of screenshots and documents (`kinds`).
 
 ### Thumbnails
 
