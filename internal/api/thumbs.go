@@ -9,7 +9,7 @@ import (
 	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
-// fileThumbnail serves GET /files/{id}/thumbnail?size=small|large as JPEG.
+// fileThumbnail serves GET /files/{id}/thumbnail?size=small|large|xl as JPEG.
 // Thumbnails are cached by content, so the ETag is stable across renames.
 func (s *Server) fileThumbnail(w http.ResponseWriter, r *http.Request) {
 	if s.Thumbs == nil {
@@ -25,8 +25,10 @@ func (s *Server) fileThumbnail(w http.ResponseWriter, r *http.Request) {
 	case "", "small":
 	case "large":
 		size = thumbs.Large
+	case "xl":
+		size = thumbs.XLarge
 	default:
-		writeError(w, http.StatusBadRequest, "bad_request", "size must be small or large")
+		writeError(w, http.StatusBadRequest, "bad_request", "size must be small, large, or xl")
 		return
 	}
 	if f.IsDir {

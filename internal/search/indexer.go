@@ -160,8 +160,9 @@ func (ix *Indexer) commit(cursors map[string]int64) {
 	ix.mu.Unlock()
 }
 
-// scan lists the files that still need a description, and the change-feed
-// position of each source once they have one.
+// scan lists the files that still need a description (todo) or whose own
+// facts have not been read (needMeta), and the change-feed position of each
+// source once that is done.
 func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ map[string]int64, _ error) {
 	ix.mu.Lock()
 	cursors := map[string]int64{}
@@ -170,6 +171,10 @@ func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ m
 	}
 	ix.mu.Unlock()
 	infos, err := ix.Engine.Sources(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	metaVer, err := ix.Index.MetaVersions(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -187,20 +192,17 @@ func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ m
 				if c.Removed || f.IsDir || f.DeletedAt != nil || kind == "" || f.SHA256 == "" || queued[f.SHA256] || skipPath(f.Path) {
 					continue
 				}
-				if done, err := ix.Index.Done(ctx, f.SHA256); err != nil {
+				done, err := ix.Index.Done(ctx, f.SHA256)
+				if err != nil {
 					return nil, nil, nil, err
-				} else if done {
-					// Described by a version that did not read capture times yet.
-					if need, err := ix.Index.NeedsMeta(ctx, f.SHA256); err != nil {
-						return nil, nil, nil, err
-					} else if need {
-						queued[f.SHA256] = true
-						needMeta = append(needMeta, f)
-					}
+				}
+				stale := metaVer[f.SHA256] < metaVersion
+				if done && !stale {
 					continue
 				}
 				if kind == "video" {
-					// The video half of a Live Photo shows what its still shows.
+					// The video half of a Live Photo shows what its still
+					// shows, and is shown with it.
 					if live, err := ix.livePhotoVideo(ctx, f); err != nil {
 						return nil, nil, nil, err
 					} else if live {
@@ -208,7 +210,12 @@ func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ m
 					}
 				}
 				queued[f.SHA256] = true
-				todo = append(todo, f)
+				if stale {
+					needMeta = append(needMeta, f)
+				}
+				if !done {
+					todo = append(todo, f)
+				}
 			}
 			if !more {
 				break
@@ -218,18 +225,29 @@ func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ m
 	return todo, needMeta, cursors, nil
 }
 
-// fileMeta reads what stacks are built from: when the picture was taken,
-// and a description of how its thumbnail looks. What cannot be read stays
-// unset; that only keeps the picture out of stacks.
-func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string) Meta {
-	m := Meta{Bytes: f.Size}
-	if thumbs.Kind(f.Name()) != "photo" {
-		return m // a video is never one of several tries at a picture
+// fileMeta reads what a file says about itself and how its thumbnail
+// looks. What cannot be read stays unset. old is what was known before.
+func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string, old *Meta) Meta {
+	kind := thumbs.Kind(f.Name())
+	m := Meta{Bytes: f.Size, Video: kind == "video"}
+	if in, err := meta.Read(src); err == nil {
+		m.Taken, m.HasZone, m.ZoneMin = in.Taken, in.HasZone, in.ZoneMin
+		m.HasGPS, m.Lat, m.Lon = in.HasGPS, in.Lat, in.Lon
+		m.Make, m.Model = in.Make, in.Model
+		m.Width, m.Height, m.Duration = in.Width, in.Height, in.Duration
 	}
-	if t, err := meta.CaptureTime(src); err == nil {
-		m.Taken = t
+	if old != nil && len(old.Look) > 0 {
+		m.Look = old.Look // made from the same content
+		return m
 	}
-	if tp, err := ix.Thumbs.Get(ctx, src, f.Name(), f.SHA256, thumbs.Small); err == nil {
+	// A photo's look is compared with its neighbours', so it comes from the
+	// grid thumbnail every time. A video's is only its colours, taken from
+	// the frame the model looks at.
+	size := thumbs.Small
+	if m.Video {
+		size = thumbs.Large
+	}
+	if tp, err := ix.Thumbs.Get(ctx, src, f.Name(), f.SHA256, size); err == nil {
 		if l, err := Look(tp); err == nil {
 			m.Look = l
 		}
@@ -237,13 +255,15 @@ func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string) Met
 	return m
 }
 
-// readMeta fills in capture times and fingerprints for items that were
-// described before those were kept. No model is involved.
+// readMeta reads the facts of files that are new, or were read by an older
+// version. No model is involved.
 func (ix *Indexer) readMeta(ctx context.Context, files []catalog.File) error {
 	if len(files) == 0 {
 		return nil
 	}
-	ix.Log.Info("photo index: reading capture times", "files", len(files))
+	if len(files) > 50 {
+		ix.Log.Info("photo index: reading dates, places, and cameras", "files", len(files))
+	}
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -252,14 +272,22 @@ func (ix *Indexer) readMeta(ctx context.Context, files []catalog.File) error {
 		if err != nil {
 			continue
 		}
-		if err := ix.Index.SetMeta(ctx, f.SHA256, ix.fileMeta(ctx, f, src)); err != nil {
+		var old *Meta
+		if m, ok, err := ix.Index.metaRow(ctx, f.SHA256); err != nil {
+			return err
+		} else if ok {
+			old = &m
+		}
+		if err := ix.Index.SetMeta(ctx, f.SHA256, ix.fileMeta(ctx, f, src, old)); err != nil {
 			return err
 		}
 		if (i+1)%2000 == 0 {
-			ix.Log.Info("photo index: reading capture times", "done", i+1, "of", len(files))
+			ix.Log.Info("photo index: reading dates, places, and cameras", "done", i+1, "of", len(files))
 		}
 	}
-	ix.Log.Info("photo index: capture times read", "files", len(files))
+	if len(files) > 50 {
+		ix.Log.Info("photo index: dates, places, and cameras read", "files", len(files))
+	}
 	return nil
 }
 
@@ -348,7 +376,7 @@ func (ix *Indexer) describe(ctx context.Context, f catalog.File) (bool, error) {
 	}
 	return true, ix.Index.Put(ctx, Entry{
 		SHA256: f.SHA256, Labels: labels, VisionModel: ix.LLM.VisionModel, EmbedModel: ix.LLM.EmbedModel,
-		Embedding: vecs[0], IndexedAt: time.Now(), Meta: ix.fileMeta(ctx, f, src),
+		Embedding: vecs[0], IndexedAt: time.Now(),
 	})
 }
 

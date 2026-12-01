@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/search"
@@ -31,8 +30,51 @@ type SearchItemJSON struct {
 	// Stack is set when this picture stands for several similar ones taken
 	// moments apart; GET /stacks/{id} lists them.
 	Stack *StackJSON `json:"stack,omitempty"`
-	// Taken is the capture time as the camera's wall clock.
-	Taken *time.Time `json:"taken,omitempty"`
+	// Taken is the capture time as the wall clock where it was taken
+	// ("2024-05-14T10:22:33", no zone).
+	Taken string `json:"taken,omitempty"`
+}
+
+// UnderstoodJSON is what a search request was taken to mean.
+type UnderstoodJSON struct {
+	// Queries describe what the pictures show; empty when the request was
+	// only about time, kind, or camera.
+	Queries []string `json:"queries"`
+	// When says which dates were asked for, in words.
+	When string `json:"when,omitempty"`
+	// From and To are those dates (To is the day after the last).
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
+	Media  string `json:"media,omitempty"`
+	Camera string `json:"camera,omitempty"`
+	// Sort is "relevance", "newest", or "oldest": the order of the items.
+	Sort string `json:"sort"`
+	// Smart is true when the model read the request, false when rules did.
+	Smart bool `json:"smart"`
+	// Ask is a question back to the user, with requests they might have
+	// meant as Options.
+	Ask     string   `json:"ask,omitempty"`
+	Options []string `json:"options,omitempty"`
+}
+
+func understood(p search.Plan, mode string) UnderstoodJSON {
+	u := UnderstoodJSON{Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
+	if u.Queries == nil {
+		u.Queries = []string{}
+	}
+	if u.Sort == "" {
+		u.Sort = "relevance"
+		if mode == "browse" {
+			u.Sort = "newest"
+		}
+	}
+	if !p.From.IsZero() {
+		u.From = p.From.Format("2006-01-02")
+	}
+	if !p.To.IsZero() {
+		u.To = p.To.Format("2006-01-02")
+	}
+	return u
 }
 
 // StackJSON says which stack of similar pictures a file is in.
@@ -61,8 +103,7 @@ func searchItem(h search.Hit, f catalog.File, copies int) SearchItemJSON {
 		it.Stack.Cover = false // a result list has one picture per stack anyway
 	}
 	if !h.Taken.IsZero() {
-		t := h.Taken
-		it.Taken = &t
+		it.Taken = h.Taken.Format(wallTime)
 	}
 	return it
 }
@@ -122,7 +163,7 @@ const (
 	maxSearchLimit     = 300
 )
 
-// search serves GET /search?q=&limit=&source=.
+// search serves GET /search?q=&limit=&source=&sort=&plain=.
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if s.Search == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
@@ -142,8 +183,15 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		s.browseTag(w, r, limit)
 		return
 	}
-	// Ask for more than limit: some hits are files that were deleted since.
-	res, err := s.Search.Service.Search(r.Context(), q.Get("q"), limit*2)
+	opt := search.Options{Limit: limit * 2, Plain: q.Get("plain") != ""} // more than limit: some hits are files deleted since
+	switch v := q.Get("sort"); v {
+	case "", "relevance", "newest", "oldest":
+		opt.Sort = v
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "sort must be relevance, newest, or oldest")
+		return
+	}
+	res, err := s.Search.Service.Search(r.Context(), q.Get("q"), opt)
 	if errors.Is(err, search.ErrEmptyQuery) {
 		writeError(w, http.StatusBadRequest, "bad_request", "q is required")
 		return
@@ -166,23 +214,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	src := q.Get("source")
 	parents := s.parents(r)
+	lib, _ := s.Search.Service.Library(r.Context())
 	items := make([]SearchItemJSON, 0, min(limit, len(res.Hits)))
 	for _, h := range res.Hits {
 		if len(items) == limit {
 			break
 		}
-		var f *catalog.File
-		copies := 0
-		for i := range files[h.SHA256] {
-			c := &files[h.SHA256][i]
-			if src != "" && c.Source != src {
-				continue
-			}
-			copies++
-			if f == nil {
-				f = c
-			}
-		}
+		f, copies := shown(lib, files[h.SHA256], src)
 		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
@@ -190,9 +228,14 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		it.File = parents.fill(it.File)
 		items = append(items, it)
 	}
-	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items}
+	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "total": max(res.Total, len(items)), "understood": understood(res.Plan, res.Mode)}
 	if res.Translated != "" {
 		out["translated"] = res.Translated
+	}
+	if res.CanThink {
+		// The model has not read this request yet: the same search without
+		// plain=1 asks it, which takes a few seconds.
+		out["canThink"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -226,20 +269,10 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 		return
 	}
 	src := q.Get("source")
+	lib, _ := s.Search.Service.Library(r.Context())
 	all := make([]SearchItemJSON, 0, len(hits))
 	for _, h := range hits {
-		var f *catalog.File
-		copies := 0
-		for i := range files[h.SHA256] {
-			c := &files[h.SHA256][i]
-			if src != "" && c.Source != src {
-				continue
-			}
-			copies++
-			if f == nil {
-				f = c
-			}
-		}
+		f, copies := shown(lib, files[h.SHA256], src)
 		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
@@ -256,6 +289,30 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 		all[i].File = parents.fill(all[i].File)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mode": "tag", "tag": q.Get("tag"), "kind": q.Get("kind"), "total": total, "offset": offset, "items": all})
+}
+
+// shown picks which of the copies of one picture to show, and counts them:
+// the copy the timeline shows when it is among them, else the first. With
+// src only copies in that source count.
+func shown(lib *search.Library, copies []catalog.File, src string) (*catalog.File, int) {
+	var f *catalog.File
+	n := 0
+	for i := range copies {
+		c := &copies[i]
+		if src != "" && c.Source != src {
+			continue
+		}
+		n++
+		if f == nil {
+			f = c
+		}
+		if lib != nil {
+			if it := lib.BySHA(c.SHA256); it != nil && it.File.ID == c.ID {
+				f = c
+			}
+		}
+	}
+	return f, n
 }
 
 // stackMembers serves GET /stacks/{id}: the similar pictures of one stack,
@@ -280,10 +337,11 @@ func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parents := s.parents(r)
+	lib, _ := s.Search.Service.Library(r.Context())
 	items := make([]SearchItemJSON, 0, len(hits))
 	for _, h := range hits {
-		if fs := files[h.SHA256]; len(fs) > 0 {
-			it := searchItem(h, fs[0], len(fs))
+		if f, n := shown(lib, files[h.SHA256], ""); f != nil {
+			it := searchItem(h, *f, n)
 			it.File = parents.fill(it.File)
 			it.Stack = stackJSON(h.Stack) // here the cover flag matters
 			items = append(items, it)

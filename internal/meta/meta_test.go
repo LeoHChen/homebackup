@@ -122,7 +122,7 @@ func TestCaptureTime(t *testing.T) {
 		"d.HEIC":      {heic(be, 2), want, false},
 		"e.heif":      {heic(le, 3), want, false},
 		"raw.dng":     {le, want, false},
-		"clip.mov":    {[]byte("not parsed"), time.Time{}, true},
+		"clip.mov":    {[]byte("not a movie"), time.Time{}, true},
 		"notes.txt":   {[]byte("hello"), time.Time{}, true},
 		"cut.heic":    {heic(be, 2)[:60], time.Time{}, true},
 		"garbage.jpg": {[]byte{0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 1, 2, 3}, time.Time{}, true},

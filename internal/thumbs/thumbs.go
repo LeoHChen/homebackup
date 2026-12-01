@@ -38,8 +38,9 @@ import (
 
 // Thumbnail sizes: the longest side in pixels.
 const (
-	Small = 256  // grids
-	Large = 1024 // full-screen preview
+	Small  = 256  // grids
+	Large  = 1024 // preview, and what the vision model looks at
+	XLarge = 2048 // full screen on a large display
 )
 
 // ErrUnsupported means no thumbnail can be made for the file.

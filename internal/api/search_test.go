@@ -43,8 +43,8 @@ func newSearchEnv(t *testing.T) (*devEnv, *search.Index) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	s := &Server{Version: "test", Engine: eng, Status: func() Status { return Status{} },
-		Tokens: StaticTokens{"admin"},
-		Search: &Search{Service: &search.Service{Index: idx, Log: slog.New(slog.DiscardHandler),
+		Tokens: Authenticators{DeviceTokens{Catalog: cat}, StaticTokens{"admin"}},
+		Search: &Search{Service: &search.Service{Index: idx, Engine: eng, Log: slog.New(slog.DiscardHandler),
 			LLM: &search.Client{Endpoint: dead.URL, VisionModel: "v", EmbedModel: "e", HTTP: &http.Client{Timeout: time.Second}}}}}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
@@ -164,7 +164,10 @@ func TestSearchEndpoint(t *testing.T) {
 		_, body := e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": item, "path": path}, []byte(path))
 		f := decode[FileJSON](t, body)
 		if err := idx.Put(ctx, search.Entry{SHA256: f.SHA256, Labels: search.Labels{Caption: "Hikers on a ridge.", Tags: []string{"hiking"}},
-			IndexedAt: time.Now(), Meta: search.Meta{Taken: at, Look: sameFrame, Bytes: size}}); err != nil {
+			IndexedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := idx.SetMeta(ctx, f.SHA256, search.Meta{Taken: at, Look: sameFrame, Bytes: size}); err != nil {
 			t.Fatal(err)
 		}
 		return f
@@ -173,7 +176,7 @@ func TestSearchEndpoint(t *testing.T) {
 	s2 := stack("2026/07/IMG_11.JPG", "s2", taken.Add(3*time.Second), 900)
 	_, b = e.req(t, "GET", "/api/v1/search?tag=hiking", "admin", nil, nil)
 	if err := json.Unmarshal(b, &page); err != nil || page.Total != 1 || page.Items[0].Stack == nil || page.Items[0].Stack.Count != 2 ||
-		page.Items[0].File.ID != s2.ID || page.Items[0].Taken == nil {
+		page.Items[0].File.ID != s2.ID || page.Items[0].Taken != "2026-07-01T15:00:03" {
 		t.Fatalf("tag page with a stack = %s", b)
 	}
 	resp, b = e.req(t, "GET", "/api/v1/stacks/"+page.Items[0].Stack.ID, "admin", nil, nil)

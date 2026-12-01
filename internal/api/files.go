@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
@@ -21,8 +22,10 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 	h("POST /api/v1/sources/{id}/sync", s.syncSource)
 	h("GET /api/v1/files", s.listFiles)
 	h("GET /api/v1/files/{id}", s.getFile)
-	h("GET /api/v1/files/{id}/content", s.fileContent)
-	h("GET /api/v1/files/{id}/thumbnail", s.fileThumbnail)
+	// These two also accept the media cookie (see mediaAuth), so that <img>
+	// and <video> elements can load them.
+	mux.Handle("GET /api/v1/files/{id}/content", s.mediaAuth(s.fileContent))
+	mux.Handle("GET /api/v1/files/{id}/thumbnail", s.mediaAuth(s.fileThumbnail))
 	h("GET /api/v1/files/{id}/versions", s.fileVersions)
 	h("POST /api/v1/files/{id}/restore", s.restoreFile)
 	h("GET /api/v1/trash", s.listTrash)
@@ -34,6 +37,7 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 	s.uploadRoutes(mux)
 	s.searchRoutes(mux)
 	s.shareRoutes(mux)
+	s.timelineRoutes(mux)
 }
 
 // FileJSON is the API representation of a file or directory.
@@ -258,7 +262,18 @@ func (s *Server) fileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer fh.Close()
-	w.Header().Set("Content-Disposition", contentDisposition(f.Name()))
+	if r.URL.Query().Get("inline") != "" {
+		// For a <video> element: play in place. QuickTime files hold what
+		// MP4 files hold, and browsers that refuse the QuickTime type play
+		// them when they are called MP4.
+		w.Header().Set("Content-Disposition", "inline")
+		switch strings.ToLower(path.Ext(f.Name())) {
+		case ".mov", ".qt", ".m4v":
+			w.Header().Set("Content-Type", "video/mp4")
+		}
+	} else {
+		w.Header().Set("Content-Disposition", contentDisposition(f.Name()))
+	}
 	if f.SHA256 != "" && r.URL.Query().Get("version") == "" {
 		w.Header().Set("ETag", `"`+f.SHA256+`"`)
 	}

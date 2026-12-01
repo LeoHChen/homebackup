@@ -138,6 +138,8 @@ type Server struct {
 	Sharing *Sharing
 	// UI serves the web dashboard for every GET outside /api. Optional.
 	UI http.Handler
+
+	devices deviceSet
 }
 
 // Handler returns the root HTTP handler.

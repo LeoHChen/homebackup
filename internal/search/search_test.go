@@ -38,6 +38,7 @@ type fakeModels struct {
 	compares     atomic.Int64
 	rejectEffort bool
 	down         atomic.Bool
+	plans        atomic.Int64
 	sawEffort    atomic.Int64
 	// common is added to every embedding dimension, like the shared
 	// component real caption embeddings have.
@@ -136,6 +137,19 @@ func (f *fakeModels) handler() http.Handler {
 				}
 				b, _ := json.Marshal(map[string]any{"items": items})
 				reply = string(b)
+			} else if strings.Contains(text, "search plan") {
+				// Reading a request: knows two, and is lost otherwise.
+				var ask string
+				_ = json.Unmarshal(req.Messages[len(req.Messages)-1].Content, &ask)
+				f.plans.Add(1)
+				switch ask {
+				case "the newest pictures of my dog from last summer":
+					reply = `{"queries":["a dog runs outside","a dog on grass"],"from":"2026-06-01","to":"2026-08-31","media":"any","camera":"","sort":"newest","ask":"","options":[]}`
+				case "pictures of Emma":
+					reply = `{"queries":["a person"],"from":"","to":"","media":"any","camera":"","sort":"relevance","ask":"I do not know who Emma is. What does she look like?","options":["a girl with a dog","a girl at the beach"]}`
+				default:
+					reply = "unknown"
+				}
 			} else if strings.Contains(text, "狗") {
 				reply = `"dog"`
 			} else {
@@ -214,7 +228,7 @@ func newEnv(t *testing.T) *env {
 	return &env{
 		fake: fake, eng: eng, idx: idx,
 		ix:  &Indexer{Index: idx, LLM: llm, Thumbs: thumbs.New(filepath.Join(st.StateDir(), "thumbs"), log), Engine: eng, Log: log, Workers: 2},
-		svc: &Service{Index: idx, LLM: llm, Log: log},
+		svc: &Service{Index: idx, LLM: llm, Log: log, Engine: eng},
 	}
 }
 
@@ -272,7 +286,7 @@ func TestIndexAndSearch(t *testing.T) {
 		t.Fatalf("stats = %+v", st)
 	}
 
-	res, err := e.svc.Search(ctx, "photos of a sunset at the beach", 10)
+	res, err := e.svc.Search(ctx, "photos of a sunset at the beach", Options{Limit: 10})
 	if err != nil || res.Mode != "semantic" || len(res.Hits) == 0 {
 		t.Fatalf("search = %+v, %v", res, err)
 	}
@@ -290,18 +304,18 @@ func TestIndexAndSearch(t *testing.T) {
 	}
 
 	// A fenced JSON reply is understood, and text in the image is searchable.
-	res, err = e.svc.Search(ctx, "receipt", 10)
+	res, err = e.svc.Search(ctx, "receipt", Options{Limit: 10})
 	if err != nil || len(res.Hits) == 0 || res.Hits[0].Text != "TOTAL 4.50" || res.Hits[0].Kind != "document" {
 		t.Fatalf("receipt search = %+v, %v", res, err)
 	}
 
 	// Another language is translated first.
-	res, err = e.svc.Search(ctx, "狗", 10)
+	res, err = e.svc.Search(ctx, "狗", Options{Limit: 10})
 	if err != nil || res.Translated != "dog" || len(res.Hits) == 0 || !strings.Contains(res.Hits[0].Caption, "dog") {
 		t.Fatalf("translated search = %+v, %v", res, err)
 	}
 
-	if _, err := e.svc.Search(ctx, "   ", 10); !errors.Is(err, ErrEmptyQuery) {
+	if _, err := e.svc.Search(ctx, "   ", Options{Limit: 10}); !errors.Is(err, ErrEmptyQuery) {
 		t.Errorf("empty query: %v", err)
 	}
 	tags, err := e.idx.TopTags(ctx, 3)
@@ -327,7 +341,7 @@ func TestCenteredRanking(t *testing.T) {
 	if snap, _ := e.idx.snapshot(ctx); snap.mean == nil {
 		t.Fatal("60 items should be centered")
 	}
-	res, err := e.svc.Search(ctx, "evening sky over the ocean beach", 100)
+	res, err := e.svc.Search(ctx, "evening sky over the ocean beach", Options{Limit: 100})
 	if err != nil || len(res.Hits) != 20 {
 		t.Fatalf("beach search: %d hits, %v", len(res.Hits), err)
 	}
@@ -336,7 +350,7 @@ func TestCenteredRanking(t *testing.T) {
 			t.Fatalf("unrelated hit %q", h.Caption)
 		}
 	}
-	if res, _ := e.svc.Search(ctx, "airplane cockpit", 100); len(res.Hits) != 0 {
+	if res, _ := e.svc.Search(ctx, "airplane cockpit", Options{Limit: 100}); len(res.Hits) != 0 {
 		t.Errorf("a query nothing matches returned %d hits (top %.2f)", len(res.Hits), res.Hits[0].Score)
 	}
 }
@@ -492,7 +506,7 @@ func TestPrintedTextCountsLessThanTheDescription(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	res, err := e.svc.Search(ctx, "yosemite", 10)
+	res, err := e.svc.Search(ctx, "yosemite", Options{Limit: 10})
 	if err != nil || res.Mode != "semantic" {
 		t.Fatal(res, err)
 	}
@@ -520,7 +534,7 @@ func TestPrintedTextCountsLessThanTheDescription(t *testing.T) {
 	}
 	// Without the model server the sweatshirt may show, but after the real matches.
 	e.fake.down.Store(true)
-	res, _ = e.svc.Search(ctx, "yosemite", 10)
+	res, _ = e.svc.Search(ctx, "yosemite", Options{Limit: 10})
 	if got := names(res); res.Mode != "keyword" || !strings.HasSuffix(got, ",shirt") || len(res.Hits) != 3 {
 		t.Errorf("keyword results = %q (%s)", got, res.Mode)
 	}
@@ -535,11 +549,11 @@ func TestKeywordFallbackWhenModelsAreDown(t *testing.T) {
 		t.Fatalf("Pass = %d, %v", n, err)
 	}
 	e.fake.down.Store(true)
-	res, err := e.svc.Search(ctx, "dogs", 10)
+	res, err := e.svc.Search(ctx, "dogs", Options{Limit: 10})
 	if err != nil || res.Mode != "keyword" || len(res.Hits) != 1 || !strings.Contains(res.Hits[0].Caption, "dog") {
 		t.Fatalf("keyword search = %+v, %v", res, err)
 	}
-	if res, _ := e.svc.Search(ctx, "airplane", 10); len(res.Hits) != 0 {
+	if res, _ := e.svc.Search(ctx, "airplane", Options{Limit: 10}); len(res.Hits) != 0 {
 		t.Errorf("no keyword matches expected, got %+v", res.Hits)
 	}
 
@@ -653,7 +667,7 @@ func TestSkipPath(t *testing.T) {
 
 func mustSearch(t *testing.T, e *env, q string) Result {
 	t.Helper()
-	res, err := e.svc.Search(context.Background(), q, 10)
+	res, err := e.svc.Search(context.Background(), q, Options{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

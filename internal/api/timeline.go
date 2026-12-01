@@ -1,0 +1,279 @@
+package api
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LeoHChen/homebackup/internal/catalog"
+	"github.com/LeoHChen/homebackup/internal/search"
+	"github.com/LeoHChen/homebackup/internal/thumbs"
+)
+
+// wallTime is how capture times travel: the wall clock where the picture
+// was taken, without a zone, so every client shows the same hour.
+const wallTime = "2006-01-02T15:04:05"
+
+// TimelineItemJSON is one tile of the timeline. It is kept small: a month
+// can hold thousands. GET /files/{id}/info has the rest.
+type TimelineItemJSON struct {
+	ID string `json:"id"`
+	// Taken is the capture time as the wall clock where it was taken.
+	Taken string `json:"t"`
+	Video bool   `json:"video,omitempty"`
+	// Duration is a video's length in seconds.
+	Duration float64 `json:"dur,omitempty"`
+	// Live marks a Live Photo.
+	Live  bool       `json:"live,omitempty"`
+	Stack *StackJSON `json:"stack,omitempty"`
+	// Placeholder is 4 x 4 RGB colours in base64, to show until the
+	// thumbnail has loaded.
+	Placeholder string `json:"ph,omitempty"`
+}
+
+func (s *Server) timelineRoutes(mux *http.ServeMux) {
+	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
+	h("GET /api/v1/timeline", s.timeline)
+	h("GET /api/v1/timeline/{month}", s.timelineMonth)
+	h("GET /api/v1/files/{id}/info", s.fileInfo)
+	h("POST /api/v1/session", s.mediaSession)
+}
+
+func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Library, bool) {
+	if s.Search == nil {
+		writeError(w, http.StatusNotFound, "not_enabled", "the photo index is not set up on this server")
+		return nil, false
+	}
+	lib, err := s.Search.Service.Library(r.Context())
+	if err != nil {
+		s.internalError(w, err)
+		return nil, false
+	}
+	if lib == nil {
+		writeError(w, http.StatusNotFound, "not_enabled", "the photo index is not set up on this server")
+		return nil, false
+	}
+	return lib, true
+}
+
+// timeline serves GET /timeline: the months that have pictures, newest
+// first, with how many tiles each has. A client lays the whole timeline out
+// from this and fetches a month when it scrolls into view.
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	lib, ok := s.library(w, r)
+	if !ok {
+		return
+	}
+	months := make([]map[string]any, 0, len(lib.Months))
+	for _, m := range lib.Months {
+		months = append(months, map[string]any{"month": m.Key, "count": m.Count})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": lib.Tiles(), "pictures": len(lib.Items), "months": months})
+}
+
+// timelineMonth serves GET /timeline/{month}: the tiles of one month
+// ("2024-05"), newest first.
+func (s *Server) timelineMonth(w http.ResponseWriter, r *http.Request) {
+	lib, ok := s.library(w, r)
+	if !ok {
+		return
+	}
+	month := r.PathValue("month")
+	tiles := lib.Month(month)
+	items := make([]TimelineItemJSON, 0, len(tiles))
+	for _, it := range tiles {
+		j := TimelineItemJSON{
+			ID: strconv.FormatInt(it.File.ID, 10), Taken: it.Taken.Format(wallTime),
+			Video: thumbs.Kind(it.File.Name()) == "video", Live: it.Live != nil, Stack: stackJSON(it.Stack),
+		}
+		if j.Stack != nil {
+			j.Stack.Cover = false
+		}
+		if it.Meta != nil {
+			j.Duration = float64(it.Meta.Duration.Milliseconds()) / 1000
+			if ph := search.Placeholder(it.Meta.Look); ph != nil {
+				j.Placeholder = base64.StdEncoding.EncodeToString(ph)
+			}
+		}
+		items = append(items, j)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"month": month, "items": items})
+}
+
+// FileInfoJSON is everything known about one file, for the viewer.
+type FileInfoJSON struct {
+	File FileJSON `json:"file"`
+	// Taken is the capture time as the wall clock where it was taken, and
+	// DateFrom how it is known: "file", "source", "name", "nearby",
+	// "folder", or "added" (only when the file arrived is known).
+	Taken    string `json:"taken,omitempty"`
+	DateFrom string `json:"dateFrom,omitempty"`
+	// Zone is the offset of Taken from UTC, such as "-07:00", when known.
+	Zone     string  `json:"zone,omitempty"`
+	Camera   string  `json:"camera,omitempty"`
+	Width    int     `json:"width,omitempty"`
+	Height   int     `json:"height,omitempty"`
+	Duration float64 `json:"duration,omitempty"`
+	// Lat and Lon are where it was taken, in degrees.
+	Lat *float64 `json:"lat,omitempty"`
+	Lon *float64 `json:"lon,omitempty"`
+	// Labels is the description, once the file has one.
+	Labels *LabelsJSON `json:"labels,omitempty"`
+	// Live is the video half of a Live Photo.
+	Live *FileJSON `json:"live,omitempty"`
+	// Stack is set when similar pictures were taken moments apart.
+	Stack *StackJSON `json:"stack,omitempty"`
+	// Copies is how many files have this content.
+	Copies int `json:"copies,omitempty"`
+}
+
+// fileInfo serves GET /files/{id}/info.
+func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.fileByPathID(w, r)
+	if !ok {
+		return
+	}
+	out := FileInfoJSON{File: s.parents(r).fill(fileJSON(f))}
+	if s.Search == nil || f.IsDir || f.SHA256 == "" || f.DeletedAt != nil {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	ix := s.Search.Service.Index
+	var m *search.Meta
+	if lib, err := s.Search.Service.Library(r.Context()); err != nil {
+		s.internalError(w, err)
+		return
+	} else if lib != nil {
+		if it := lib.ByFile(f); it != nil {
+			out.Taken, out.DateFrom, out.Copies, out.Stack, m = it.Taken.Format(wallTime), it.DateFrom, it.Copies, stackJSON(it.Stack), it.Meta
+			if it.Live != nil {
+				j := fileJSON(*it.Live)
+				out.Live = &j
+			}
+		}
+	}
+	if m == nil {
+		if got, ok, err := ix.MetaOf(r.Context(), f.SHA256); err != nil {
+			s.internalError(w, err)
+			return
+		} else if ok {
+			m = &got
+		}
+	}
+	if m != nil {
+		out.Camera, out.Width, out.Height = search.CameraName(m.Make, m.Model), m.Width, m.Height
+		out.Duration = float64(m.Duration.Milliseconds()) / 1000
+		if m.HasZone && out.DateFrom == search.DateFromFile {
+			sign, min := "+", m.ZoneMin
+			if min < 0 {
+				sign, min = "-", -min
+			}
+			out.Zone = fmt.Sprintf("%s%02d:%02d", sign, min/60, min%60)
+		}
+		if m.HasGPS {
+			out.Lat, out.Lon = &m.Lat, &m.Lon
+		}
+	}
+	if e, found, err := ix.Get(r.Context(), f.SHA256); err != nil {
+		s.internalError(w, err)
+		return
+	} else if found {
+		tags := e.Tags
+		if tags == nil {
+			tags = []string{}
+		}
+		out.Labels = &LabelsJSON{Caption: e.Caption, Tags: tags, Text: e.Text, Kind: e.Kind}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// The media cookie. A browser cannot put the device token on the requests
+// an <img> or <video> element makes, so a signed-in dashboard asks for this
+// cookie, which stands for the token on thumbnails and file contents only:
+// GET requests that change nothing. It names the device, so revoking the
+// device ends it, and lasts mediaFor.
+const (
+	mediaCookie = "hb_media"
+	mediaFor    = 24 * time.Hour
+)
+
+func (s *Server) mediaMAC(device, exp string) string {
+	m := hmac.New(sha256.New, s.Sharing.Key)
+	m.Write([]byte("media\x00" + device + "\x00" + exp))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// mediaSession serves POST /session: it sets the media cookie.
+func (s *Server) mediaSession(w http.ResponseWriter, r *http.Request) {
+	device := PrincipalFrom(r.Context()).DeviceID
+	exp := strconv.FormatInt(time.Now().Add(mediaFor).Unix(), 10)
+	http.SetCookie(w, &http.Cookie{
+		Name: mediaCookie, Value: device + "." + exp + "." + s.mediaMAC(device, exp), Path: "/api/v1/files",
+		MaxAge: int(mediaFor.Seconds()), HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deviceSet remembers for a moment which devices are paired, so a page of
+// thumbnails does not ask the catalog once per picture.
+type deviceSet struct {
+	mu   sync.Mutex
+	at   time.Time
+	have map[string]bool
+}
+
+func (d *deviceSet) paired(r *http.Request, cat *catalog.Catalog, id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.have == nil || time.Since(d.at) > 5*time.Second {
+		devs, err := cat.ListDevices(r.Context())
+		if err != nil {
+			return false
+		}
+		d.have = map[string]bool{}
+		for _, dev := range devs {
+			d.have[dev.ID] = true
+		}
+		d.at = time.Now()
+	}
+	return d.have[id]
+}
+
+func (d *deviceSet) forget() {
+	d.mu.Lock()
+	d.have = nil
+	d.mu.Unlock()
+}
+
+// mediaAuth lets a request through with a device token or the media cookie.
+func (s *Server) mediaAuth(next http.HandlerFunc) http.Handler {
+	withToken := s.auth(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(mediaCookie)
+		if r.Header.Get("Authorization") != "" || err != nil {
+			withToken.ServeHTTP(w, r)
+			return
+		}
+		parts := strings.Split(c.Value, ".")
+		if len(parts) != 3 {
+			withToken.ServeHTTP(w, r)
+			return
+		}
+		device, exp, mac := parts[0], parts[1], parts[2]
+		until, err := strconv.ParseInt(exp, 10, 64)
+		if err != nil || time.Now().Unix() >= until || !hmac.Equal([]byte(mac), []byte(s.mediaMAC(device, exp))) ||
+			(device != "" && !s.devices.paired(r, s.Engine.Catalog, device)) {
+			withToken.ServeHTTP(w, r) // answers 401
+			return
+		}
+		next(w, r)
+	})
+}

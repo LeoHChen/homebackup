@@ -5,6 +5,15 @@
 const API = '/api/v1';
 const $ = (sel, root = document) => root.querySelector(sel);
 
+// replaceChildren writes null as the text "null"; lists of children here
+// often hold "nothing" for a part that does not apply, so leave those out.
+{
+  const replace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...kids) {
+    return replace.apply(this, kids.flat(Infinity).filter(k => k != null && k !== false));
+  };
+}
+
 // ---------- tiny DOM helper ----------
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
@@ -306,12 +315,30 @@ let status = null; // last /status
 const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
+// What a page set up outside its own elements (observers, window listeners)
+// is undone when another page is shown.
+let leaving = [];
+function onLeave(fn) { leaving.push(fn); }
+function leavePage() { for (const fn of leaving.splice(0)) { try { fn(); } catch {} } }
+
+// A browser cannot send the device token with the requests an <img> or
+// <video> makes. The server gives a signed-in dashboard a cookie that stands
+// for the token on thumbnails and file contents. Without it (an older
+// server, cookies blocked) pictures are fetched one by one instead.
+let mediaCookie = false;
+let mediaTimer = null;
+async function mediaSession() {
+  try { await api('POST', '/session'); mediaCookie = true; } catch { mediaCookie = false; }
+}
+function thumbURL(id, size) { return API + '/files/' + encodeURIComponent(id) + '/thumbnail?size=' + size; }
 
 async function start() {
   $('#signin').classList.add('hidden');
   $('#shell').classList.remove('hidden');
   await loadHealth();
   try { status = await api('GET', '/status'); } catch (e) { if (e.status === 401) return; }
+  await mediaSession();
+  if (!mediaTimer) mediaTimer = setInterval(() => { if (session.token) mediaSession(); }, 6 * 3600 * 1000); // it lasts a day
   $('#nav-host').textContent = (status && status.hostname) || location.hostname;
   $('#nav-version').textContent = status ? 'homebackupd ' + status.version : '';
   route();
@@ -325,7 +352,10 @@ function route() {
   const fn = routes[name] || renderOverview;
   document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.nav === (routes[name] ? name : 'overview')));
   stopLive();
+  leavePage();
   closeModal();
+  closeViewer(true);
+  $('#main').classList.toggle('wide', name === 'photos');
   $('#search-input').value = name === 'search' ? (params.get('q') || '') : '';
   const main = $('#main');
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
@@ -592,6 +622,11 @@ const thumbObserver = new IntersectionObserver(entries => {
 }, { rootMargin: '300px' });
 function lazyThumb(img, id, size) { img.dataset.id = id; img.dataset.size = size; thumbObserver.observe(img); }
 async function loadThumb(img, id, size) {
+  if (mediaCookie) {
+    img.addEventListener('error', () => img.replaceWith(h('span', null, '🖼️')), { once: true });
+    img.src = thumbURL(id, size);
+    return;
+  }
   try {
     const res = await api('GET', '/files/' + encodeURIComponent(id) + '/thumbnail?size=' + size, undefined, { raw: true });
     const blob = await res.blob();
@@ -640,6 +675,12 @@ async function download(f, version) {
 }
 
 function preview(f, ctx = {}) {
+  if (f.media) {
+    const list = (ctx.siblings || []).filter(x => x.media && !x.isDir);
+    const i = list.findIndex(x => x.id === f.id);
+    openViewer(i >= 0 ? listSeq(list, i) : listSeq([f], 0));
+    return;
+  }
   const info = h('dl', { class: 'kv' },
     h('dt', null, 'Size'), h('dd', null, fmtBytes(f.size)),
     h('dt', null, 'Modified'), h('dd', null, fmtDate(f.modified)),
@@ -734,7 +775,8 @@ async function uploadOne(src, dir, file, onProgress) {
 }
 
 // ---------- photos ----------
-async function renderPhotos(params, main) {
+// The old Photos page, by folder: used when the server has no photo index.
+async function renderPhotoFolders(params, main) {
   const sources = (await sourcesList()).filter(s => s.type === 'device-upload' || s.type === 'gphotos-takeout' || s.type === 'icloud-local');
   if (!sources.length) {
     main.replaceChildren(pageHead('Photos'), h('div', { class: 'empty' }, 'No photo sources yet. Add a device-upload source for your iPhone, or a gphotos-takeout source for Google Photos.'));
@@ -764,10 +806,460 @@ async function renderPhotos(params, main) {
   if (folders.length) body.append(h('div', { class: 'chips' }, folders.map(f => h('button', { onclick: () => nav('photos', { source: src.id, path: f.path }) }, f.name))));
   if (media.length) body.append(h('div', { class: 'grid' }, stackedTiles(media, f => {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
-    const tile = h('div', { class: 'tile', onclick: () => preview(f) }, h('div', { class: 'thumb' }, img || fileIcon(f)), h('div', { class: 'cap', title: f.name }, f.name));
+    const tile = h('div', { class: 'tile', onclick: () => preview(f, { siblings: media }) }, h('div', { class: 'thumb' }, img || fileIcon(f)), h('div', { class: 'cap', title: f.name }, f.name));
     if (img) lazyThumb(img, f.id, 'small');
     return tile;
   })));
+}
+
+// ---------- timeline ----------
+// Capture times come as the wall clock where the picture was taken
+// ("2024-05-14T10:22:33", no zone) and are shown as they are.
+function wallDate(s) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)/.exec(s || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+}
+function monthTitle(key) {
+  const [y, m] = key.split('-');
+  return new Date(+y, +m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
+function fmtDuration(sec) {
+  sec = Math.round(sec || 0);
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m >= 60 ? Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0') + ':' + String(s).padStart(2, '0') : m + ':' + String(s).padStart(2, '0');
+}
+
+// The server sends 4 x 4 colours for each picture. As a tiny bitmap that
+// the browser stretches over the tile, they make a blurred stand-in until
+// the thumbnail is there.
+function placeholderURL(b64) {
+  let rgb;
+  try { rgb = atob(b64); } catch { return ''; }
+  if (rgb.length !== 48) return '';
+  const b = new Uint8Array(102);
+  const v = new DataView(b.buffer);
+  b[0] = 0x42; b[1] = 0x4D;
+  v.setUint32(2, 102, true); v.setUint32(10, 54, true); v.setUint32(14, 40, true);
+  v.setInt32(18, 4, true); v.setInt32(22, 4, true); v.setUint16(26, 1, true); v.setUint16(28, 24, true); v.setUint32(34, 48, true);
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    const src = (y * 4 + x) * 3, dst = 54 + ((3 - y) * 4 + x) * 3; // rows bottom-up, blue first
+    b[dst] = rgb.charCodeAt(src + 2); b[dst + 1] = rgb.charCodeAt(src + 1); b[dst + 2] = rgb.charCodeAt(src);
+  }
+  return 'data:image/bmp;base64,' + btoa(String.fromCharCode(...b));
+}
+
+const TL_HEAD = 46; // height of a month's heading
+
+async function renderPhotos(params, main) {
+  let tl;
+  try { tl = await api('GET', '/timeline'); }
+  catch (e) {
+    if (e.status === 404) return renderPhotoFolders(params, main);
+    throw e;
+  }
+  const months = (tl.months || []).map(m => ({ key: m.month, count: m.count, items: null, loading: null, shown: false }));
+  if (!months.length) {
+    main.replaceChildren(pageHead('Photos'), h('div', { class: 'empty' }, 'No photos yet. Put pictures in My Files, or turn on backup in the HomeBackup app on your iPhone.'));
+    return;
+  }
+  const years = months[months.length - 1].key.slice(0, 4) + (months[0].key.slice(0, 4) !== months[months.length - 1].key.slice(0, 4) ? ' – ' + months[0].key.slice(0, 4) : '');
+  const holder = h('div');
+  const list = h('div', { class: 'tl' });
+  const sel = selectionFor(list, holder, () => 'Photos');
+  const scrub = h('div', { class: 'tl-scrub', 'aria-hidden': 'true' });
+  const bubble = h('div', { class: 'tl-bubble hidden' });
+  main.replaceChildren(
+    pageHead('Photos', h('span', { class: 'hint' }, tl.total.toLocaleString() + ' photos and videos · ' + years), h('button', { class: 'small', onclick: sel.toggle }, 'Select')),
+    holder, list, scrub, bubble);
+
+  for (const m of months) {
+    m.grid = h('div', { class: 'tl-grid' });
+    m.el = h('section', { class: 'tl-month' }, h('h2', null, monthTitle(m.key), h('small', null, m.count.toLocaleString())), m.grid);
+    m.el._month = m;
+    list.append(m.el);
+  }
+
+  // Every tile is a square, so the height of a month follows from its count
+  // and the whole page can be laid out before any picture is loaded.
+  let cols = 0, tile = 0, gap = 0;
+  function layout() {
+    const W = list.clientWidth;
+    if (!W) return;
+    gap = W < 600 ? 2 : 4;
+    cols = Math.max(3, Math.round(W / (W < 600 ? 115 : 175)));
+    tile = (W - gap * (cols - 1)) / cols;
+    list.style.setProperty('--tl-cols', cols);
+    list.style.setProperty('--tl-gap', gap + 'px');
+    let top = 0;
+    for (const m of months) {
+      const rows = Math.ceil(m.count / cols);
+      m.height = rows * tile + (rows - 1) * gap;
+      m.grid.style.height = m.height.toFixed(1) + 'px';
+      m.top = top;
+      top += TL_HEAD + m.height + 18;
+    }
+    list._total = top;
+    drawScrub();
+  }
+
+  function load(m) {
+    if (!m.loading) {
+      m.loading = api('GET', '/timeline/' + m.key).then(r => { m.items = r.items || []; return m.items; })
+        .catch(e => { m.loading = null; throw e; });
+    }
+    return m.loading;
+  }
+
+  function tileOf(m, it, i) {
+    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+    const t = h('div', { class: 'tile tl-tile' }, img);
+    if (it.ph) { const u = placeholderURL(it.ph); if (u) t.style.backgroundImage = 'url(' + u + ')'; }
+    if (mediaCookie) {
+      img.addEventListener('load', () => img.classList.add('in'), { once: true });
+      img.addEventListener('error', () => img.remove(), { once: true });
+      img.src = thumbURL(it.id, 'small');
+    } else {
+      img.classList.add('in');
+      lazyThumb(img, it.id, 'small');
+    }
+    const d = wallDate(it.t);
+    const prev = i > 0 ? m.items[i - 1].t.slice(0, 10) : '';
+    if (d && it.t.slice(0, 10) !== prev) {
+      t.append(h('span', { class: 'tl-day' }, d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })));
+    }
+    if (it.video) t.append(h('span', { class: 'tl-kind' }, '▶ ' + (it.dur ? fmtDuration(it.dur) : '')));
+    if (it.stack) {
+      t.append(h('button', { class: 'stack-badge', title: 'Show the ' + (it.stack.count - 1) + ' similar ' + (it.stack.count === 2 ? 'picture' : 'pictures'),
+        onclick: e => { e.stopPropagation(); openViewer(timelineSeq(m, i), { stack: it.stack.id }); } }, '+' + (it.stack.count - 1)));
+    }
+    if (d) t.title = d.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+    t._file = { id: it.id };
+    t.addEventListener('click', () => openViewer(timelineSeq(m, i)));
+    return t;
+  }
+
+  // A sequence for the viewer: next and previous run across months.
+  function timelineSeq(m, i) {
+    let mi = months.indexOf(m), idx = i;
+    return {
+      get item() { const it = months[mi].items[idx]; return { id: it.id, video: it.video }; },
+      async step(dir) {
+        let nm = mi, ni = idx + dir;
+        while (ni < 0 || ni >= months[nm].items.length) {
+          nm += dir;
+          if (nm < 0 || nm >= months.length) return false;
+          await load(months[nm]);
+          ni = dir > 0 ? 0 : months[nm].items.length - 1;
+          if (months[nm].items.length) break;
+        }
+        mi = nm; idx = ni;
+        return true;
+      },
+      // Where the picture is on the page, to scroll back to it on closing.
+      reveal() {
+        const mm = months[mi];
+        const y = list.getBoundingClientRect().top + window.scrollY + mm.top + TL_HEAD + Math.floor(idx / cols) * (tile + gap);
+        if (y < window.scrollY || y + tile > window.scrollY + window.innerHeight) window.scrollTo(0, Math.max(0, y - window.innerHeight / 3));
+      },
+    };
+  }
+
+  async function show(m) {
+    if (m.shown) return;
+    m.shown = true;
+    try {
+      const items = await load(m);
+      if (!m.shown) return; // scrolled away meanwhile
+      m.grid.replaceChildren(...items.map((it, i) => tileOf(m, it, i)));
+      sel.paint();
+    } catch (e) {
+      m.shown = false;
+      if (e.status !== 401) m.grid.replaceChildren(h('div', { class: 'error' }, friendly(e)));
+    }
+  }
+  function hide(m) {
+    m.shown = false;
+    m.grid.replaceChildren();
+  }
+
+  // Months near the window are filled in; the rest are empty boxes of the
+  // right height. A month is filled only if it stays near for a moment, so
+  // flinging past years of pictures does not fetch them all.
+  const near = new Set();
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      const m = e.target._month;
+      if (e.isIntersecting) {
+        near.add(m);
+        setTimeout(() => { if (near.has(m)) show(m); }, m.items ? 0 : 150);
+      } else {
+        near.delete(m);
+        hide(m);
+      }
+    }
+  }, { rootMargin: '1400px 0px' });
+  months.forEach(m => io.observe(m.el));
+
+  // The scrubber: years down the right edge; drag or click to jump.
+  function monthAt(y) {
+    let lo = 0, hi = months.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (months[mid].top <= y) lo = mid; else hi = mid - 1; }
+    return months[lo];
+  }
+  function drawScrub() {
+    const H = scrub.clientHeight;
+    if (!H || !list._total) return;
+    const marks = [];
+    let lastY = -100, lastYear = '';
+    for (const m of months) {
+      const year = m.key.slice(0, 4);
+      if (year === lastYear) continue;
+      lastYear = year;
+      const y = m.top / list._total * H;
+      if (y - lastY < 16) continue; // no room for this year's label
+      lastY = y;
+      marks.push(h('span', { style: 'top:' + y.toFixed(1) + 'px' }, year));
+    }
+    scrub.replaceChildren(...marks, h('i', { class: 'tl-thumb' }));
+    placeThumb();
+  }
+  function placeThumb() {
+    const thumb = scrub.querySelector('.tl-thumb');
+    if (!thumb || !list._total) return;
+    const y = Math.max(0, window.scrollY - (list.getBoundingClientRect().top + window.scrollY));
+    thumb.style.top = Math.min(1, y / list._total) * scrub.clientHeight + 'px';
+  }
+  let dragging = false;
+  function scrubTo(e) {
+    const r = scrub.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    const y = f * list._total;
+    const m = monthAt(y);
+    bubble.textContent = monthTitle(m.key);
+    bubble.style.top = Math.min(window.innerHeight - 40, Math.max(8, e.clientY - 14)) + 'px';
+    bubble.classList.remove('hidden');
+    window.scrollTo(0, list.getBoundingClientRect().top + window.scrollY + y);
+  }
+  scrub.addEventListener('pointerdown', e => { dragging = true; scrub.setPointerCapture(e.pointerId); scrubTo(e); e.preventDefault(); });
+  scrub.addEventListener('pointermove', e => { if (dragging) scrubTo(e); });
+  const endDrag = () => { dragging = false; bubble.classList.add('hidden'); };
+  scrub.addEventListener('pointerup', endDrag);
+  scrub.addEventListener('pointercancel', endDrag);
+
+  let ticking = false;
+  const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; placeThumb(); }); } };
+  let lastW = 0;
+  const onResize = () => { if (Math.abs(list.clientWidth - lastW) > 1) { lastW = list.clientWidth; layout(); } else drawScrub(); };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onResize);
+  onLeave(() => { io.disconnect(); window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onResize); });
+  lastW = list.clientWidth;
+  layout();
+
+  // #/photos?at=2024-05 opens at that month.
+  const at = params.get('at');
+  const start = at && months.find(m => m.key <= at);
+  if (start) window.scrollTo(0, list.getBoundingClientRect().top + window.scrollY + start.top);
+}
+
+// ---------- viewer ----------
+// One picture or video on the whole window, with next and previous, and a
+// panel of what is known about it. A sequence says what "next" is:
+//   seq.item        the current { id, video }
+//   seq.step(dir)   moves by one; resolves to false at the end
+//   seq.reveal()    (optional) scrolls the page to the current item
+function listSeq(files, i) {
+  return {
+    get item() { const f = files[i]; return { id: f.id, video: f.media === 'video', file: f }; },
+    async step(dir) { if (i + dir < 0 || i + dir >= files.length) return false; i += dir; return true; },
+    get position() { return files.length > 1 ? (i + 1) + ' of ' + files.length : ''; },
+  };
+}
+
+let viewer = null;
+
+function closeViewer(silent) {
+  if (!viewer) return;
+  const v = viewer;
+  viewer = null;
+  document.removeEventListener('keydown', v.onKey, true);
+  window.removeEventListener('popstate', v.onPop);
+  v.el.remove();
+  document.body.classList.remove('viewing');
+  if (!silent) {
+    if (history.state && history.state.viewer) history.back();
+    const base = v.seqs[0];
+    if (base.reveal) base.reveal();
+  }
+}
+
+function openViewer(seq, opts = {}) {
+  closeViewer(true);
+  const stage = h('div', { class: 'pv-stage' });
+  const title = h('div', { class: 'pv-title' });
+  const panel = h('aside', { class: 'pv-info' });
+  const extra = h('span', { class: 'row' }); // buttons that depend on the picture
+  const prev = h('button', { class: 'pv-nav prev', 'aria-label': 'Previous', onclick: () => step(-1) }, '‹');
+  const next = h('button', { class: 'pv-nav next', 'aria-label': 'Next', onclick: () => step(1) }, '›');
+  const infoPref = { get on() { try { return localStorage.getItem('hb.info') === '1'; } catch { return false; } }, set on(v) { try { localStorage.setItem('hb.info', v ? '1' : '0'); } catch {} } };
+  const el = h('div', { class: 'pv' + (infoPref.on ? ' with-info' : ''), role: 'dialog', 'aria-modal': 'true' },
+    h('div', { class: 'pv-top' },
+      h('button', { class: 'pv-btn', 'aria-label': 'Close', onclick: () => closeViewer() }, '✕'),
+      title, h('span', { class: 'grow' }), extra,
+      h('button', { class: 'pv-btn', title: 'Details (i)', onclick: () => { infoPref.on = el.classList.toggle('with-info'); } }, 'ⓘ Info')),
+    h('div', { class: 'pv-body' }, h('div', { class: 'pv-main' }, prev, stage, next), panel));
+  const v = viewer = { el, seqs: [seq], shown: 0 };
+  const cur = () => v.seqs[v.seqs.length - 1];
+
+  async function step(dir) {
+    const s = cur();
+    try { if (await s.step(dir)) show(); }
+    catch (e) { toast(friendly(e), 'err'); }
+  }
+
+  function media(item, info) {
+    const video = info ? info.file.media === 'video' : item.video;
+    if (video) {
+      if (!mediaCookie) {
+        return h('div', { class: 'empty' }, 'Playing videos here needs cookies. ', info ? h('button', { onclick: () => download(info.file) }, 'Download it instead') : null);
+      }
+      const vid = h('video', { controls: true, autoplay: true, playsinline: true, poster: thumbURL(item.id, 'large'), src: API + '/files/' + encodeURIComponent(item.id) + '/content?inline=1' });
+      vid.addEventListener('error', () => {
+        vid.replaceWith(h('div', { class: 'empty' }, 'This browser cannot play this video. ', info ? h('button', { onclick: () => download(info.file) }, 'Download it') : null));
+      });
+      return vid;
+    }
+    const img = h('img', { alt: '' });
+    loadThumb(img, item.id, 'large');
+    // A big window gets a sharper picture once the first one is up.
+    if (mediaCookie && Math.max(window.innerWidth, window.innerHeight) * (window.devicePixelRatio || 1) > 1400) {
+      const sharp = new Image();
+      sharp.onload = () => { if (img.isConnected) img.src = sharp.src; };
+      sharp.src = thumbURL(item.id, 'xl');
+    }
+    return img;
+  }
+
+  async function show() {
+    const s = cur();
+    const item = s.item;
+    const mine = ++v.shown;
+    stage.replaceChildren(media(item, null));
+    title.replaceChildren(s.position ? h('span', { class: 'pv-pos' }, s.position) : null);
+    extra.replaceChildren(v.seqs.length > 1 ? h('button', { class: 'pv-btn', onclick: () => { v.seqs.pop(); show(); } }, '← All photos') : null);
+    panel.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+    let info;
+    try { info = await api('GET', '/files/' + encodeURIComponent(item.id) + '/info'); }
+    catch (e) {
+      if (e.status !== 404 || !item.file) { if (mine === v.shown) panel.replaceChildren(h('div', { class: 'error' }, friendly(e))); return; }
+      info = { file: item.file }; // an older server
+    }
+    if (mine !== v.shown || viewer !== v) return;
+    const f = info.file;
+    const d = wallDate(info.taken);
+    title.replaceChildren(
+      h('b', null, d ? d.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }) : f.name),
+      d ? h('span', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) : null,
+      s.position ? h('span', { class: 'pv-pos' }, s.position) : null);
+    const buttons = [];
+    if (v.seqs.length > 1) buttons.push(h('button', { class: 'pv-btn', onclick: () => { v.seqs.pop(); show(); } }, '← All photos'));
+    else if (info.stack && info.stack.count > 1) buttons.push(h('button', { class: 'pv-btn', title: 'Similar pictures taken moments apart', onclick: () => openStack(info.stack.id, f.id) }, '+' + (info.stack.count - 1) + ' similar'));
+    if (info.live && mediaCookie) {
+      buttons.push(h('button', { class: 'pv-btn', title: 'Play the Live Photo', onclick: () => {
+        const vid = h('video', { autoplay: true, playsinline: true, class: 'pv-live', src: API + '/files/' + encodeURIComponent(info.live.id) + '/content?inline=1' });
+        const done = () => vid.remove();
+        vid.addEventListener('ended', done);
+        vid.addEventListener('error', done);
+        stage.append(vid);
+      } }, '◉ Live'));
+    }
+    buttons.push(h('button', { class: 'pv-btn pv-dl', onclick: () => download(f) }, 'Download'));
+    extra.replaceChildren(...buttons);
+    panel.replaceChildren(infoPanel(info));
+  }
+
+  async function openStack(id, fileId) {
+    try {
+      const r = await api('GET', '/stacks/' + encodeURIComponent(id));
+      const files = (r.items || []).map(m => m.file);
+      if (files.length < 2) return;
+      v.seqs.push(listSeq(files, Math.max(0, files.findIndex(x => x.id === fileId))));
+      show();
+    } catch (e) { toast(friendly(e), 'err'); }
+  }
+
+  v.onKey = e => {
+    if (!$('#modal').classList.contains('hidden')) return; // a dialog is on top
+    if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); }
+    else if (e.key === 'ArrowLeft') step(-1);
+    else if (e.key === 'ArrowRight') step(1);
+    else if (e.key === 'i' && !e.metaKey && !e.ctrlKey) { infoPref.on = el.classList.toggle('with-info'); }
+  };
+  v.onPop = () => { if (viewer === v) closeViewer(true); };
+  document.addEventListener('keydown', v.onKey, true);
+  window.addEventListener('popstate', v.onPop);
+  // The browser's Back button closes the viewer instead of leaving the page.
+  history.pushState({ viewer: true }, '');
+
+  let touch = null;
+  stage.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  stage.addEventListener('touchend', e => {
+    if (!touch) return;
+    const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+    touch = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+    else if (dy > 90 && Math.abs(dy) > 2 * Math.abs(dx)) closeViewer();
+  }, { passive: true });
+
+  document.body.append(el);
+  document.body.classList.add('viewing');
+  if (opts.stack) openStack(opts.stack, seq.item.id).then(() => { if (v.seqs.length === 1) show(); });
+  else show();
+}
+
+const DATE_NOTES = {
+  source: 'As reported by the phone or by Google Photos.',
+  name: 'The file has no capture date; this one is from its name.',
+  nearby: 'The file has no capture date; this is when the shots numbered next to it were taken.',
+  folder: 'The file has no capture date; it is shown in the month of its folder.',
+  added: 'The file has no capture date; it is shown by when it was added.',
+};
+
+function infoPanel(info) {
+  const f = info.file, l = info.labels;
+  const d = wallDate(info.taken);
+  const size = [info.width && info.height ? info.width.toLocaleString() + ' × ' + info.height.toLocaleString() : '', fmtBytes(f.size)].filter(Boolean).join(' · ');
+  const folder = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+  const place = info.lat != null && info.lon != null ? info.lat.toFixed(5) + ', ' + info.lon.toFixed(5) : '';
+  const go = (name, params) => {
+    closeViewer(true);
+    if (history.state && history.state.viewer) history.replaceState(null, '');
+    nav(name, params);
+  };
+  return h('div', null,
+    d ? h('div', { class: 'pv-when' },
+      h('b', null, d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })),
+      info.dateFrom === 'folder' ? null : h('div', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (info.zone ? ' (UTC' + info.zone + ')' : '')),
+      DATE_NOTES[info.dateFrom] ? h('div', { class: 'hint' }, DATE_NOTES[info.dateFrom]) : null) : null,
+    l && l.caption ? h('p', { class: 'pv-caption' }, l.caption) : null,
+    l && (l.tags || []).length ? h('div', { class: 'tagchips' }, l.tags.map(t => h('button', { onclick: () => go('search', { tag: t }) }, t))) : null,
+    l && l.text ? h('p', { class: 'hint', style: 'margin-top:8px' }, 'Text in the picture: ' + l.text) : null,
+    !l && f.media ? h('p', { class: 'hint' }, 'Not described yet.') : null,
+    h('dl', { class: 'kv' },
+      info.camera ? [h('dt', null, 'Camera'), h('dd', null, info.camera)] : null,
+      h('dt', null, 'Size'), h('dd', null, size),
+      info.duration ? [h('dt', null, 'Length'), h('dd', null, fmtDuration(info.duration))] : null,
+      place ? [h('dt', null, 'Place'), h('dd', null, place, ' ',
+        h('a', { href: 'https://www.openstreetmap.org/?mlat=' + info.lat + '&mlon=' + info.lon + '#map=14/' + info.lat + '/' + info.lon, target: '_blank', rel: 'noopener noreferrer', title: 'Opens openstreetmap.org with these coordinates' }, 'map ↗'))] : null,
+      h('dt', null, 'File'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, f.name),
+      h('dt', null, 'Folder'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, h('a', { href: '#', onclick: e => { e.preventDefault(); go('files', { source: f.source, path: folder }); } }, folder || '(top level)')),
+      info.live ? [h('dt', null, 'Live Photo'), h('dd', null, h('button', { class: 'small', onclick: () => download(info.live) }, 'Download the video'))] : null,
+      info.copies > 1 ? [h('dt', null, 'Copies'), h('dd', null, info.copies + ' files have this content')] : null),
+    h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
+      h('button', { class: 'small', onclick: () => download(f) }, 'Download'),
+      h('button', { class: 'small', onclick: () => shareDialog([f], f.name) }, 'Share…'),
+      h('button', { class: 'small', onclick: () => showVersions(f) }, 'Versions'),
+      d ? h('button', { class: 'small', onclick: () => go('photos', { at: info.taken.slice(0, 7) }) }, 'Show in timeline') : null));
 }
 
 // ---------- search ----------
@@ -937,26 +1429,86 @@ async function renderSearch(params, main) {
       : h('div', { class: 'empty' }, 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
     return;
   }
-  body.replaceChildren(h('p', { class: 'muted' }, 'Searching…'));
-  const r = await api('GET', '/search?q=' + encodeURIComponent(q));
-  const items = r.items || [];
-  const notes = [];
-  if (r.translated) notes.push('Searched for “' + r.translated + '”');
-  if (r.mode === 'keyword') notes.push('The model server is not answering, so only exact words were matched');
-  info.textContent = [items.length ? items.length + (items.length === 1 ? ' result' : ' results') : '', ...notes, searchProgress(st)].filter(Boolean).join(' · ');
-  if (!items.length) {
-    body.replaceChildren(h('div', { class: 'empty' }, 'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.')));
-    return;
+  const sort = params.get('sort') || '';
+  let limit = 60;
+  const thinking = h('p', { class: 'thinking hidden' }, h('span', { class: 'dots' }), 'Working out what you mean…');
+  const plan = h('div');
+  const results = h('div', null, h('p', { class: 'muted' }, 'Searching…'));
+  body.replaceChildren(thinking, plan, results);
+  const again = extra => nav('search', { q, ...(sort ? { sort } : {}), ...extra });
+
+  // What the request was taken to mean, and how to change it.
+  function drawPlan(r) {
+    const u = r.understood;
+    if (!u) { plan.replaceChildren(); return; }
+    const chips = [];
+    for (const t of u.queries || []) chips.push(h('span', { class: 'chip' }, t));
+    if (u.when) chips.push(h('span', { class: 'chip when' }, '🗓 ' + u.when));
+    if (u.media) chips.push(h('span', { class: 'chip when' }, { video: 'Videos', screenshot: 'Screenshots', document: 'Documents' }[u.media] || u.media));
+    if (u.camera) chips.push(h('span', { class: 'chip when' }, '📷 ' + u.camera));
+    const order = h('select', { class: 'sort', 'aria-label': 'Order', onchange: () => again({ sort: order.value }) },
+      [['relevance', 'Best match first'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, t]) => h('option', { value: v, selected: v === u.sort }, t)));
+    const shown = u.smart || u.when || u.media || u.camera;
+    plan.replaceChildren(
+      h('div', { class: 'planbar' },
+        shown ? h('span', { class: 'hint' }, u.smart ? 'Looking for' : 'Searching') : null,
+        shown ? chips : null, h('span', { class: 'grow' }), order),
+      u.ask ? h('div', { class: 'askbox' },
+        h('div', null, h('b', null, u.ask)),
+        (u.options || []).length ? h('div', { class: 'tagchips', style: 'margin-top:8px' }, u.options.map(o => h('button', { onclick: () => nav('search', { q: o }) }, o))) : null,
+        (() => {
+          const ans = h('input', { placeholder: 'Or answer in your own words…', 'aria-label': 'Answer' });
+          return h('form', { class: 'row', style: 'margin-top:8px', onsubmit: e => { e.preventDefault(); const a = ans.value.trim(); if (a) nav('search', { q: q + ' (' + a + ')' }); } }, ans, h('button', { type: 'submit', class: 'small' }, 'Search'));
+        })()) : null);
   }
-  const files = items.map(it => it.file);
-  const grid = h('div', { class: 'grid' }, items.map(it => resultTile(it, files)));
-  const holder = h('div');
-  const sel = selectionFor(grid, holder, () => q);
-  body.replaceChildren(
-    h('div', { class: 'toolbar' },
-      h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
-      h('button', { class: 'small', onclick: () => shareDialog(files, q) }, 'Share these ' + files.length)),
-    holder, grid);
+
+  function drawResults(r) {
+    const items = r.items || [];
+    const notes = [];
+    if (r.translated) notes.push('Searched for “' + r.translated + '”');
+    if (r.mode === 'keyword') notes.push('The model server is not answering, so only exact words were matched');
+    const total = Math.max(r.total || 0, items.length);
+    info.textContent = [items.length ? (total > items.length ? 'Showing ' + items.length + ' of ' + total.toLocaleString() + ' results' : items.length + (items.length === 1 ? ' result' : ' results')) : '', ...notes, searchProgress(st)].filter(Boolean).join(' · ');
+    if (!items.length) {
+      results.replaceChildren(h('div', { class: 'empty' }, 'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.')));
+      return;
+    }
+    const files = items.map(it => it.file);
+    const grid = h('div', { class: 'grid' }, items.map(it => resultTile(it, files)));
+    const holder = h('div');
+    const sel = selectionFor(grid, holder, () => q);
+    results.replaceChildren(
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
+        h('button', { class: 'small', onclick: () => shareDialog(files, q) }, 'Share these ' + files.length)),
+      holder, grid,
+      total > items.length && limit < 300 ? h('div', { class: 'more-row' }, h('button', { onclick: () => { limit = Math.min(300, limit + 120); run(false).catch(e => toast(friendly(e), 'err')); } }, 'Show more')) : null);
+  }
+
+  const url = plain => '/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (sort ? '&sort=' + sort : '') + (plain ? '&plain=1' : '');
+  // First the quick answer, by the words as typed. When the request is a
+  // sentence the model can read, its answer follows and takes over.
+  async function run(quickFirst) {
+    let r = null;
+    if (quickFirst) {
+      r = await api('GET', url(true));
+      drawPlan(r);
+      drawResults(r);
+      if (!r.canThink) return;
+    }
+    thinking.classList.remove('hidden');
+    try {
+      const smart = await api('GET', url(false));
+      if (!results.isConnected) return; // another page by now
+      drawPlan(smart);
+      drawResults(smart);
+    } catch (e) {
+      if (!r) throw e; // otherwise the quick answer stays
+    } finally {
+      thinking.classList.add('hidden');
+    }
+  }
+  await run(true);
 }
 
 // ---------- selecting and sharing ----------
@@ -991,7 +1543,7 @@ function selectionFor(container, host, suggestTitle) {
     if (picked.has(t._file.id)) picked.delete(t._file.id); else picked.set(t._file.id, t._file);
     paint();
   }, true);
-  return { toggle: () => set(!on) };
+  return { toggle: () => set(!on), paint };
 }
 
 function copyButton(text, label = 'Copy link') {

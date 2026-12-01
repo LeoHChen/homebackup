@@ -373,6 +373,12 @@ func (c *Catalog) LiveFilesUnder(ctx context.Context, source, dir string) ([]Fil
 		source, prefix, upperBound(prefix))
 }
 
+// LiveFiles returns every live file (not folders) of every source, ordered
+// by source and path.
+func (c *Catalog) LiveFiles(ctx context.Context) ([]File, error) {
+	return c.queryFiles(ctx, `SELECT `+fileCols+` FROM files WHERE deleted_at IS NULL AND is_dir = 0 ORDER BY source, path`)
+}
+
 // LiveSiblings returns the live files in the same folder as p that have the
 // same name with another extension, such as the photo and the video of a
 // Live Photo (IMG_0001.HEIC and IMG_0001.MOV).

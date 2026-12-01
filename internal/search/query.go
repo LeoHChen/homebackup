@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/LeoHChen/homebackup/internal/engine"
 )
 
 // Hit is one search result.
@@ -26,12 +28,34 @@ type Hit struct {
 // Result is the answer to one query.
 type Result struct {
 	Hits []Hit
-	// Mode is "semantic" when the query was matched by meaning, or
-	// "keyword" when the model server was unreachable and only words in
-	// the descriptions were matched.
+	// Total is how many pictures matched, before the limit.
+	Total int
+	// Mode is "semantic" when the query was matched by meaning, "keyword"
+	// when the model server was unreachable and only words in the
+	// descriptions were matched, or "browse" when the request was only
+	// about time, kind, or camera and every such picture is listed.
 	Mode string
 	// Translated is the English form of a query asked in another language.
 	Translated string
+	// Plan is what the request was taken to mean.
+	Plan Plan
+	// CanThink is true when rules read the request although the model could
+	// have (Options.Plain): asking again without Plain may do better.
+	CanThink bool
+}
+
+// Options are the settings of one search.
+type Options struct {
+	// Limit is the most hits to return; 0 for all.
+	Limit int
+	// Sort is "newest", "oldest", or "relevance" to set the order whatever
+	// the request says, or "" to follow the request.
+	Sort string
+	// Plain answers with the rules alone, at once, without asking the model
+	// what the request means.
+	Plain bool
+	// Now is the current time; zero for the clock.
+	Now time.Time
 }
 
 // ErrEmptyQuery is returned for a query without any words.
@@ -43,6 +67,11 @@ type Service struct {
 	// LLM embeds queries. Without it only keywords are matched.
 	LLM *Client
 	Log *slog.Logger
+	// Engine gives the files, for the timeline and for dates that are not in
+	// the files themselves. Optional.
+	Engine *engine.Engine
+
+	library libraryCache
 }
 
 // Ranking. The cosine between the query and a description decides the
@@ -63,6 +92,9 @@ const (
 	keywordBonus = 0.10
 	// printedBonus is the bonus for words found only in a photo's printed text.
 	printedBonus = 0.02
+	// kindBonus is added to pictures of the kind asked for ("receipts",
+	// "screenshots").
+	kindBonus = 0.05
 	// With centered embeddings (see Index.snapshot) unrelated items score
 	// about 0, the best item for a query nothing matches about 0.25, and
 	// real matches 0.4 and up.
@@ -100,10 +132,98 @@ func wordMatch(d *doc, terms []string) (described, printed float64) {
 	return float64(nd) / float64(len(terms)), float64(np) / float64(len(terms))
 }
 
-// Search returns up to limit results for q, best first.
-func (s *Service) Search(ctx context.Context, q string, limit int) (Result, error) {
+// thinkWords is how long a request must be for the model to be asked what
+// it means. A word or two ("yosemite", "birthday cake") is searched as it is.
+const thinkWords = 3
+
+// facts collects what the model is told about the library.
+func (s *Service) facts(snap *snapshot, now time.Time) LibraryFacts {
+	snap.factsOnce.Do(func() {
+		counts := map[string]int{}
+		for i := range snap.docs {
+			for _, t := range snap.docs[i].labels.Tags {
+				counts[t]++
+			}
+		}
+		tags := make([]string, 0, len(counts))
+		for t := range counts {
+			tags = append(tags, t)
+		}
+		sort.Slice(tags, func(i, j int) bool {
+			if counts[tags[i]] != counts[tags[j]] {
+				return counts[tags[i]] > counts[tags[j]]
+			}
+			return tags[i] < tags[j]
+		})
+		snap.facts.Tags = tags[:min(len(tags), 40)]
+		for _, m := range snap.metas {
+			if m.Taken.IsZero() {
+				continue
+			}
+			if snap.facts.First.IsZero() || m.Taken.Before(snap.facts.First) {
+				snap.facts.First = m.Taken
+			}
+			if m.Taken.After(snap.facts.Last) {
+				snap.facts.Last = m.Taken
+			}
+		}
+		for _, c := range snap.cameras[:min(len(snap.cameras), 8)] {
+			snap.facts.Cameras = append(snap.facts.Cameras, c.name)
+		}
+		snap.facts.cameraTokens = snap.cameras
+	})
+	f := snap.facts
+	f.Now = now
+	return f
+}
+
+// plan works out what q means.
+func (s *Service) plan(ctx context.Context, q string, snap *snapshot, opt Options, res *Result) (Plan, error) {
+	now := opt.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = wallClock(now)
+	foreign := hasNonLatin(q)
+	think := s.LLM != nil && (foreign || len(wordsOf(q)) >= thinkWords)
+	if think && !opt.Plain {
+		p, err := s.LLM.Understand(ctx, q, s.facts(snap, now))
+		switch {
+		case err == nil && (len(p.Queries) > 0 || p.Filtered() || p.Sort != ""):
+			// The model reads meaning well and counts days badly: it decides
+			// whether the request names a time ("June" may be a person), and
+			// when the rules know that time, their dates stand.
+			r := quickPlan(q, now, snap.cameras)
+			if p.timed() && r.timed() {
+				p.From, p.To, p.Months, p.year = r.From, r.To, r.Months, r.year
+			}
+			if p.Camera == "" {
+				p.Camera = r.Camera
+			}
+			return p, nil
+		case ctx.Err() != nil:
+			return Plan{}, ctx.Err()
+		case err != nil && s.Log != nil:
+			s.Log.Warn("search: the model could not read the request, using rules", "err", err)
+		}
+	}
+	english := q
+	if foreign && s.LLM != nil {
+		// Captions are in English; embedding models match across
+		// languages poorly, so translate the query first.
+		if t, err := s.LLM.Translate(ctx, q); err == nil {
+			english, res.Translated = t, t
+		} else if ctx.Err() != nil {
+			return Plan{}, ctx.Err()
+		}
+	}
+	res.CanThink = think && opt.Plain
+	return quickPlan(english, now, snap.cameras), nil
+}
+
+// Search answers the request q.
+func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, error) {
 	q = strings.TrimSpace(q)
-	terms := keywords(q)
 	if q == "" {
 		return Result{}, ErrEmptyQuery
 	}
@@ -111,69 +231,136 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (Result, erro
 	if err != nil {
 		return Result{}, err
 	}
-	docs := snap.docs
+	lib, err := s.libraryFor(ctx, snap)
+	if err != nil {
+		return Result{}, err
+	}
 	res := Result{Mode: "keyword"}
-	var qv []float32
-	if s.LLM != nil {
-		english := q
-		if hasNonLatin(q) {
-			// Captions are in English; embedding models match across
-			// languages poorly, so translate the query first.
-			if t, err := s.LLM.Translate(ctx, q); err == nil {
-				english, res.Translated = t, t
-				terms = keywords(t)
-			} else if ctx.Err() != nil {
-				return Result{}, ctx.Err()
+	plan, err := s.plan(ctx, q, snap, opt, &res)
+	if err != nil {
+		return Result{}, err
+	}
+	switch opt.Sort {
+	case "newest", "oldest":
+		plan.Sort = opt.Sort
+	case "relevance":
+		plan.Sort = ""
+	}
+	res.Plan = plan
+
+	// When a picture was taken: the library knows more than the file (a
+	// date in its name, or its neighbours').
+	dateOf := func(d *doc) time.Time {
+		if lib != nil {
+			if it := lib.BySHA(d.sha); it != nil && it.DateFrom != DateFromAdded {
+				return it.Taken
 			}
 		}
-		if qv, err = s.LLM.EmbedQuery(ctx, english); err != nil {
+		return d.meta.Taken
+	}
+	camera := wordsOf(plan.Camera)
+	pass := func(d *doc) bool {
+		if plan.timed() && !plan.inTime(dateOf(d)) &&
+			!(plan.year != "" && (containsWord(d.lower, plan.year) || containsWord(d.lowerText, plan.year))) {
+			return false
+		}
+		switch plan.Media {
+		case "video":
+			if !d.meta.Video {
+				return false
+			}
+		case "screenshot", "document":
+			// What kind a picture is was judged by the vision model, so it
+			// decides alone only when there is nothing else to go by.
+			if len(plan.Queries) == 0 && d.labels.Kind != plan.Media {
+				return false
+			}
+		}
+		return len(camera) == 0 || cameraMatch(&d.meta, camera)
+	}
+
+	var qvs [][]float32
+	terms := make([][]string, len(plan.Queries))
+	for i, pq := range plan.Queries {
+		terms[i] = keywords(pq)
+	}
+	if s.LLM != nil && len(plan.Queries) > 0 {
+		if qvs, err = s.LLM.EmbedQueries(ctx, plan.Queries); err != nil {
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
 			if s.Log != nil {
 				s.Log.Warn("search: cannot embed the query, matching keywords only", "err", err)
 			}
-			qv = nil
+			qvs = nil
 		} else {
 			res.Mode = "semantic"
-			if len(snap.mean) == len(qv) {
-				qv = center(qv, snap.mean)
+			for i, qv := range qvs {
+				if len(snap.mean) == len(qv) {
+					qvs[i] = center(qv, snap.mean)
+				}
 			}
 		}
 	}
 
 	type scored struct {
 		Hit
-		exact bool // every query word appears literally
+		exact bool // every word of a query appears literally
 	}
 	all := make([]scored, 0, 256)
 	best := 0.0
 	anyExact := false
+	docs := snap.docs
 	for i := range docs {
 		d := &docs[i]
-		described, printed := wordMatch(d, terms)
-		bonus := keywordBonus*described + printedBonus*printed
-		var score float64
-		switch {
-		case qv != nil && len(d.vec) == len(qv) && d.model == s.LLM.EmbedModel:
-			score = dot(qv, d.vec) + bonus
-		case described+printed > 0:
-			// No comparable embedding (keyword mode, or described with
-			// another model): rank by words alone, below semantic matches.
-			score = centeredFloor * (described + printed*printedBonus/keywordBonus)
-		default:
+		if len(plan.Queries) == 0 {
+			if pass(d) {
+				all = append(all, scored{hitOf(d, 0), true})
+			}
 			continue
 		}
+		score, exact, matched := 0.0, false, false
+		for k := range plan.Queries {
+			described, printed := wordMatch(d, terms[k])
+			bonus := keywordBonus*described + printedBonus*printed
+			var sc float64
+			switch {
+			case qvs != nil && len(d.vec) == len(qvs[k]) && d.model == s.LLM.EmbedModel:
+				sc = dot(qvs[k], d.vec) + bonus
+			case described+printed > 0:
+				// No comparable embedding (keyword mode, or described with
+				// another model): rank by words alone, below semantic matches.
+				sc = centeredFloor * (described + printed*printedBonus/keywordBonus)
+			default:
+				continue
+			}
+			if !matched || sc > score {
+				score = sc
+			}
+			matched = true
+			exact = exact || described == 1
+		}
+		if !matched {
+			continue
+		}
+		if plan.Media != "" && d.labels.Kind == plan.Media {
+			score += kindBonus
+		}
+		// What counts as a match is set by the best match in the whole
+		// library, so a narrow time does not let weak ones through.
 		best = max(best, score)
-		exact := described == 1
 		anyExact = anyExact || exact
-		all = append(all, scored{hitOf(d, score), exact})
+		if pass(d) {
+			all = append(all, scored{hitOf(d, score), exact})
+		}
 	}
 	// By meaning, everything scores something: keep what is close to the
 	// best match, and whatever contains the query's own words.
 	cut := 0.0
 	switch {
-	case qv == nil:
+	case len(plan.Queries) == 0:
+		res.Mode = "browse"
+	case qvs == nil:
 	case snap.mean != nil && anyExact:
 		cut = max(centeredFloor, exactRatio*best)
 	case snap.mean != nil:
@@ -184,18 +371,32 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (Result, erro
 	hits := make([]Hit, 0, len(all))
 	for _, h := range all {
 		if h.Score >= cut || h.exact {
+			h.Taken = dateOf(snap.bySHA[h.SHA256])
 			hits = append(hits, h.Hit)
 		}
 	}
+	order := plan.Sort
+	if order == "" && len(plan.Queries) == 0 {
+		order = "newest"
+	}
 	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
+		a, b := hits[i], hits[j]
+		if order != "" && !a.Taken.Equal(b.Taken) {
+			// Pictures without a date go last either way.
+			if a.Taken.IsZero() || b.Taken.IsZero() {
+				return b.Taken.IsZero()
+			}
+			return a.Taken.After(b.Taken) == (order == "newest")
 		}
-		return hits[i].SHA256 < hits[j].SHA256
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		return a.SHA256 < b.SHA256
 	})
 	hits = oncePerStack(hits)
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
+	res.Total = len(hits)
+	if opt.Limit > 0 && len(hits) > opt.Limit {
+		hits = hits[:opt.Limit]
 	}
 	res.Hits = hits
 	return res, nil

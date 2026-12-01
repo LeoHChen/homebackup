@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS tag_categories (
 	tag      TEXT PRIMARY KEY,
 	category TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS file_meta (
+	sha256      TEXT PRIMARY KEY,
+	ver         INTEGER NOT NULL,            -- the metaVersion this row was read with
+	video       INTEGER NOT NULL DEFAULT 0,
+	taken       INTEGER,                     -- Unix seconds of the wall clock where it was taken
+	zone_min    INTEGER,                     -- offset of that clock from UTC, when known
+	lat         REAL,
+	lon         REAL,
+	make        TEXT NOT NULL DEFAULT '',
+	model       TEXT NOT NULL DEFAULT '',
+	width       INTEGER NOT NULL DEFAULT 0,
+	height      INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	bytes       INTEGER NOT NULL DEFAULT 0,
+	look        BLOB
+);
 CREATE TABLE IF NOT EXISTS pair_verdicts (
 	a     TEXT NOT NULL,
 	b     TEXT NOT NULL,
@@ -59,15 +75,29 @@ type Entry struct {
 	// Embedding is L2-normalized.
 	Embedding []float32
 	IndexedAt time.Time
-	Meta
 }
 
-// Meta is what is known about a picture apart from its description. It is
-// what similar pictures taken moments apart are grouped by.
+// Meta is what a photo or video file says about itself (see package meta),
+// plus how it looks. It is kept for every picture, described or not: the
+// timeline is made from it, and stacks of similar pictures.
 type Meta struct {
-	// Taken is the capture time as the camera's wall clock (see package
-	// meta); zero when the file does not say.
+	// Video is true for a video.
+	Video bool
+	// Taken is the capture time as the wall clock where it was taken; zero
+	// when the file does not say.
 	Taken time.Time
+	// ZoneMin is the offset of Taken from UTC in minutes, if HasZone.
+	HasZone bool
+	ZoneMin int
+	// Lat and Lon are where it was taken, if HasGPS.
+	HasGPS   bool
+	Lat, Lon float64
+	// Make and Model name the camera.
+	Make, Model string
+	// Width and Height are the size in pixels as displayed.
+	Width, Height int
+	// Duration is the length of a video.
+	Duration time.Duration
 	// Look is a small description of how the picture looks (see Look), nil
 	// when it could not be made.
 	Look []byte
@@ -77,7 +107,7 @@ type Meta struct {
 
 // metaVersion is stored with each item's Meta. Raising it makes the next
 // pass read the Meta of older items again.
-const metaVersion = 2
+const metaVersion = 3
 
 // Index stores descriptions and embeddings.
 type Index struct {
@@ -97,12 +127,20 @@ type snapshot struct {
 	// bySHA finds a doc; stacks holds the groups of similar pictures by ID.
 	bySHA  map[string]*doc
 	stacks map[string][]*doc
+	// metas holds the Meta of every file that has one, described or not.
+	metas map[string]*Meta
+	// cameras are the cameras the pictures were taken with, most used first.
+	cameras []camera
+	// facts is what the model is told about the library, made on first use.
+	factsOnce sync.Once
+	facts     LibraryFacts
 }
 
 type snapshotKey struct {
 	count int64
 	last  int64
 	meta  int64 // changes when Meta is read or an embedding is refreshed
+	files int64 // changes when the Meta of a file is added
 	pairs int64 // changes with every verdict on a pair of pictures
 }
 
@@ -155,11 +193,12 @@ func migrateIndex(db *sql.DB) error {
 	}
 	rows.Close()
 	for _, col := range []struct{ name, def string }{
-		{"taken", "INTEGER"},                        // capture time, Unix seconds of the camera's wall clock
-		{"phash", "INTEGER"},                        // no longer used
-		{"bytes", "INTEGER NOT NULL DEFAULT 0"},     // file size
-		{"meta_done", "INTEGER NOT NULL DEFAULT 0"}, // the metaVersion this row's Meta was read with
-		{"look", "BLOB"},                            // how the picture looks, see Look
+		// taken, phash, bytes, meta_done, and look are no longer used: see file_meta.
+		{"taken", "INTEGER"},
+		{"phash", "INTEGER"},
+		{"bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"meta_done", "INTEGER NOT NULL DEFAULT 0"},
+		{"look", "BLOB"},
 		{"embed_ver", "INTEGER NOT NULL DEFAULT 0"}, // the embedVersion the embedding was made with
 	} {
 		if !have[col.name] {
@@ -167,6 +206,13 @@ func migrateIndex(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	// Capture times used to be kept with the descriptions. Carry them over
+	// (as an older version, so the files are read again for the rest) to keep
+	// stacks in place meanwhile.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO file_meta (sha256, ver, taken, bytes, look)
+		SELECT sha256, 2, taken, bytes, look FROM media WHERE meta_done > 0 AND NOT EXISTS (SELECT 1 FROM file_meta LIMIT 1)`); err != nil {
+		return err
 	}
 	// Version 2 stopped embedding the text found in photos. Items without
 	// such text have the embedding they would get now.
@@ -209,29 +255,106 @@ func (ix *Index) SetEmbedding(ctx context.Context, sha string, vec []float32, mo
 	return err
 }
 
-// NeedsMeta reports whether sha is described but its capture time and
-// fingerprint have not been read yet (it was described by an older version).
-func (ix *Index) NeedsMeta(ctx context.Context, sha string) (bool, error) {
-	var done int
-	err := ix.db.QueryRowContext(ctx, `SELECT meta_done FROM media WHERE sha256 = ? AND error = ''`, sha).Scan(&done)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+// MetaVersions returns the metaVersion each file's Meta was read with.
+// Files that are missing, or below the current version, need reading.
+func (ix *Index) MetaVersions(ctx context.Context) (map[string]int, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, ver FROM file_meta`)
+	if err != nil {
+		return nil, err
 	}
-	return done < metaVersion, err
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var sha string
+		var v int
+		if err := rows.Scan(&sha, &v); err != nil {
+			return nil, err
+		}
+		out[sha] = v
+	}
+	return out, rows.Err()
 }
 
-func metaArgs(m Meta) (taken any) {
+// MetaCurrent is the version MetaVersions reports for a file that needs no
+// reading.
+const MetaCurrent = metaVersion
+
+// SetMeta stores the Meta of a file.
+func (ix *Index) SetMeta(ctx context.Context, sha string, m Meta) error {
+	var taken, zone, lat, lon any
 	if !m.Taken.IsZero() {
 		taken = m.Taken.Unix()
 	}
-	return taken
+	if m.HasZone {
+		zone = m.ZoneMin
+	}
+	if m.HasGPS {
+		lat, lon = m.Lat, m.Lon
+	}
+	_, err := ix.db.ExecContext(ctx, `INSERT INTO file_meta
+		(sha256, ver, video, taken, zone_min, lat, lon, make, model, width, height, duration_ms, bytes, look)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (sha256) DO UPDATE SET ver = excluded.ver, video = excluded.video, taken = excluded.taken,
+			zone_min = excluded.zone_min, lat = excluded.lat, lon = excluded.lon, make = excluded.make,
+			model = excluded.model, width = excluded.width, height = excluded.height,
+			duration_ms = excluded.duration_ms, bytes = excluded.bytes, look = excluded.look`,
+		sha, metaVersion, m.Video, taken, zone, lat, lon, m.Make, m.Model, m.Width, m.Height, m.Duration.Milliseconds(), m.Bytes, m.Look)
+	return err
 }
 
-// SetMeta stores the capture time and fingerprint of a described item.
-func (ix *Index) SetMeta(ctx context.Context, sha string, m Meta) error {
-	_, err := ix.db.ExecContext(ctx, `UPDATE media SET taken = ?, look = ?, bytes = ?, meta_done = ? WHERE sha256 = ?`,
-		metaArgs(m), m.Look, m.Bytes, metaVersion, sha)
-	return err
+// metaRow reads one file's Meta from the database (not the snapshot, which
+// would be rebuilt after every write during a long pass).
+func (ix *Index) metaRow(ctx context.Context, sha string) (Meta, bool, error) {
+	var m Meta
+	err := ix.db.QueryRowContext(ctx, `SELECT look FROM file_meta WHERE sha256 = ?`, sha).Scan(&m.Look)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, false, nil
+	}
+	return m, err == nil, err
+}
+
+// MetaOf returns the Meta of a file, if it has been read.
+func (ix *Index) MetaOf(ctx context.Context, sha string) (Meta, bool, error) {
+	snap, err := ix.snapshot(ctx)
+	if err != nil {
+		return Meta{}, false, err
+	}
+	if m := snap.metas[sha]; m != nil {
+		return *m, true, nil
+	}
+	return Meta{}, false, nil
+}
+
+// loadMetas reads every file's Meta.
+func (ix *Index) loadMetas(ctx context.Context) (map[string]*Meta, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, video, taken, zone_min, lat, lon, make, model, width, height, duration_ms, bytes, look FROM file_meta`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*Meta{}
+	for rows.Next() {
+		var sha string
+		var m Meta
+		var taken, zone sql.NullInt64
+		var lat, lon sql.NullFloat64
+		var ms int64
+		if err := rows.Scan(&sha, &m.Video, &taken, &zone, &lat, &lon, &m.Make, &m.Model, &m.Width, &m.Height, &ms, &m.Bytes, &m.Look); err != nil {
+			return nil, err
+		}
+		if taken.Valid {
+			m.Taken = time.Unix(taken.Int64, 0).UTC()
+		}
+		if zone.Valid {
+			m.HasZone, m.ZoneMin = true, int(zone.Int64)
+		}
+		if lat.Valid && lon.Valid {
+			m.HasGPS, m.Lat, m.Lon = true, lat.Float64, lon.Float64
+		}
+		m.Duration = time.Duration(ms) * time.Millisecond
+		out[sha] = &m
+	}
+	return out, rows.Err()
 }
 
 // Close closes the database.
@@ -259,15 +382,14 @@ func (ix *Index) Put(ctx context.Context, e Entry) error {
 		tags = []byte("[]")
 	}
 	_, err := ix.db.ExecContext(ctx, `INSERT INTO media
-		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, taken, look, bytes, meta_done, embed_ver)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?)
+		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, embed_ver)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?)
 		ON CONFLICT (sha256) DO UPDATE SET kind = excluded.kind, caption = excluded.caption, tags = excluded.tags,
 			text = excluded.text, vision_model = excluded.vision_model, embed_model = excluded.embed_model,
 			embedding = excluded.embedding, indexed_at = excluded.indexed_at, error = '', attempts = 0,
-			taken = excluded.taken, look = excluded.look, bytes = excluded.bytes, meta_done = excluded.meta_done,
 			embed_ver = excluded.embed_ver`,
 		e.SHA256, e.Kind, e.Caption, string(tags), e.Text, e.VisionModel, e.EmbedModel, encodeVec(e.Embedding), e.IndexedAt.UnixNano(),
-		metaArgs(e.Meta), e.Look, e.Bytes, metaVersion, embedVersion)
+		embedVersion)
 	return err
 }
 
@@ -332,14 +454,19 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	var key snapshotKey
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(meta_done), 0) + 1000 * COALESCE(SUM(embed_ver), 0),
-		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs); err != nil {
+	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(embed_ver), 0),
+		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts),
+		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(ver), 0) FROM file_meta) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files); err != nil {
 		return nil, err
 	}
 	if key == ix.loaded && ix.snap != nil {
 		return ix.snap, nil
 	}
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding, taken, look, bytes
+	metas, err := ix.loadMetas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding
 		FROM media WHERE error = ''`)
 	if err != nil {
 		return nil, err
@@ -350,12 +477,11 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 		var d doc
 		var tags string
 		var blob []byte
-		var taken sql.NullInt64
-		if err := rows.Scan(&d.sha, &d.labels.Kind, &d.labels.Caption, &tags, &d.labels.Text, &d.model, &blob, &taken, &d.meta.Look, &d.meta.Bytes); err != nil {
+		if err := rows.Scan(&d.sha, &d.labels.Kind, &d.labels.Caption, &tags, &d.labels.Text, &d.model, &blob); err != nil {
 			return nil, err
 		}
-		if taken.Valid {
-			d.meta.Taken = time.Unix(taken.Int64, 0).UTC()
+		if m := metas[d.sha]; m != nil {
+			d.meta = *m
 		}
 		_ = json.Unmarshal([]byte(tags), &d.labels.Tags)
 		d.vec = decodeVec(blob)
@@ -366,7 +492,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	snap := &snapshot{docs: docs}
+	snap := &snapshot{docs: docs, metas: metas}
 	if dim, n := commonDim(docs); n >= centerMin {
 		mean := make([]float32, dim)
 		for _, d := range docs {
@@ -395,6 +521,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 		return nil, err
 	}
 	snap.buildStacks(verdicts)
+	snap.cameras = camerasOf(metas)
 	ix.snap, ix.loaded = snap, key
 	return snap, nil
 }
