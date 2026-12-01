@@ -373,6 +373,51 @@ func (c *Catalog) LiveFilesUnder(ctx context.Context, source, dir string) ([]Fil
 		source, prefix, upperBound(prefix))
 }
 
+// LiveSiblings returns the live files in the same folder as p that have the
+// same name with another extension, such as the photo and the video of a
+// Live Photo (IMG_0001.HEIC and IMG_0001.MOV).
+func (c *Catalog) LiveSiblings(ctx context.Context, source, p string) ([]File, error) {
+	stem := strings.TrimSuffix(p, path.Ext(p))
+	// '.' is 0x2E and '/' is 0x2F, so [stem., stem/) is every "stem.<ext>".
+	fs, err := c.queryFiles(ctx, `SELECT `+fileCols+` FROM files
+		WHERE source = ? AND dir = ? AND deleted_at IS NULL AND path >= ? AND path < ? AND is_dir = 0`,
+		source, dirOf(p), stem+".", stem+"/")
+	if err != nil {
+		return nil, err
+	}
+	out := fs[:0]
+	for _, f := range fs {
+		if f.Path != p {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// LiveFilesBySHA256 returns the live files with the given content hashes,
+// grouped by hash and ordered by path.
+func (c *Catalog) LiveFilesBySHA256(ctx context.Context, shas []string) (map[string][]File, error) {
+	out := map[string][]File{}
+	const chunk = 400 // stays under SQLite's default variable limit
+	for len(shas) > 0 {
+		n := min(chunk, len(shas))
+		args := make([]any, n)
+		for i, s := range shas[:n] {
+			args[i] = s
+		}
+		fs, err := c.queryFiles(ctx, `SELECT `+fileCols+` FROM files
+			WHERE deleted_at IS NULL AND is_dir = 0 AND sha256 IN (?`+strings.Repeat(",?", n-1)+`) ORDER BY path`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fs {
+			out[f.SHA256] = append(out[f.SHA256], f)
+		}
+		shas = shas[n:]
+	}
+	return out, nil
+}
+
 // ListTrash returns deleted files, most recently deleted first.
 func (c *Catalog) ListTrash(ctx context.Context, source string) ([]File, error) {
 	q := `SELECT ` + fileCols + ` FROM files WHERE deleted_at IS NOT NULL`

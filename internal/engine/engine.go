@@ -296,8 +296,14 @@ func (e *Engine) applyDelete(ctx context.Context, sourceID string, it source.Ite
 	} else if err != nil {
 		return err
 	}
-	return e.Catalog.MarkDeleted(ctx, f.ID, trash, e.Now())
+	return e.Catalog.MarkDeleted(recorded(ctx), f.ID, trash, e.Now())
 }
+
+// recorded returns the context for writing to the catalog what has just
+// been done to the files on disk. That write must not be abandoned when the
+// caller goes away (a client that stopped waiting, a shutdown): the catalog
+// would say a file is where it no longer is.
+func recorded(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
 
 func (e *Engine) applyUpsert(ctx context.Context, src source.Source, it source.Item) error {
 	old, err := e.Catalog.FileBySourceItem(ctx, src.ID(), it.SourceID)
@@ -316,7 +322,7 @@ func (e *Engine) applyUpsert(ctx context.Context, src source.Source, it source.I
 		if err := e.Store.Move(src.ID(), old.Path, it.Path); err != nil {
 			return err
 		}
-		return e.Catalog.MoveFile(ctx, old.ID, it.Path)
+		return e.Catalog.MoveFile(recorded(ctx), old.ID, it.Path)
 	}
 	if known && old.Path != it.Path {
 		if err := e.Store.Move(src.ID(), old.Path, it.Path); err != nil {
@@ -348,6 +354,7 @@ func (e *Engine) Put(ctx context.Context, sourceID string, it source.Item, r io.
 	if err != nil {
 		return err
 	}
+	ctx = recorded(ctx) // the content is in place: finish recording it
 	if res.PreviousVersion == "" {
 		// An item that comes back after deletion keeps its trashed copy as a version.
 		if old, err := e.Catalog.FileBySourceItem(ctx, sourceID, it.SourceID); err == nil && old.DeletedAt != nil {
@@ -530,7 +537,7 @@ func (e *Engine) RestoreVersion(ctx context.Context, fileID, versionID int64) (c
 	if err != nil {
 		return catalog.File{}, err
 	}
-	return e.Catalog.PutFile(ctx, catalog.File{
+	return e.Catalog.PutFile(recorded(ctx), catalog.File{
 		Source: f.Source, SourceItemID: f.SourceItemID, Path: f.Path,
 		Size: res.Size, Modified: v.Modified, SHA256: res.SHA256,
 		// Clear the source checksum so the next change at the source is
@@ -562,6 +569,7 @@ func (e *Engine) RestoreTrash(ctx context.Context, fileID int64, newPath string)
 	if err := e.Store.RestoreTrash(f.Source, p, f.TrashPath); err != nil {
 		return catalog.File{}, err
 	}
+	ctx = recorded(ctx)
 	if err := e.Catalog.Undelete(ctx, f.ID, p); err != nil {
 		return catalog.File{}, err
 	}
