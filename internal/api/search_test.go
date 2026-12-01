@@ -153,13 +153,18 @@ func TestSearchEndpoint(t *testing.T) {
 		t.Errorf("explore groups = %s", b)
 	}
 
-	// Stacks: two pictures taken seconds apart that look alike show as one.
+	// Stacks: two pictures taken seconds apart that are the same frame show as one.
 	taken := time.Date(2026, 7, 1, 15, 0, 0, 0, time.UTC)
+	// Both get the same look: the same frame taken twice.
+	sameFrame := make([]byte, 16*16+8*8*3)
+	for i := range sameFrame[:256] {
+		sameFrame[i] = byte(i % 100)
+	}
 	stack := func(path, item string, at time.Time, size int64) FileJSON {
 		_, body := e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": item, "path": path}, []byte(path))
 		f := decode[FileJSON](t, body)
 		if err := idx.Put(ctx, search.Entry{SHA256: f.SHA256, Labels: search.Labels{Caption: "Hikers on a ridge.", Tags: []string{"hiking"}},
-			IndexedAt: time.Now(), Meta: search.Meta{Taken: at, PHash: 42, HasPHash: true, Bytes: size}}); err != nil {
+			IndexedAt: time.Now(), Meta: search.Meta{Taken: at, Look: sameFrame, Bytes: size}}); err != nil {
 			t.Fatal(err)
 		}
 		return f
