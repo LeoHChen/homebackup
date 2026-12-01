@@ -80,7 +80,7 @@ func TestBuildLibrary(t *testing.T) {
 		"s1": {sha: "s1", stack: &StackRef{ID: "st", Count: 2}}, "s2": {sha: "s2", stack: &StackRef{ID: "st", Count: 2, Cover: true}},
 		"x1": {sha: "x1", stack: &StackRef{ID: "gone", Count: 2, Cover: true}},
 	}}
-	lib := buildLibrary(sortedByPath(files), map[string]string{"files": "drive", "phone": "device-upload"}, snap)
+	lib := buildLibrary(sortedByPath(files), map[string]string{"files": "drive", "phone": "device-upload"}, snap, nil, (&placeCache{}).of)
 
 	got := map[string]*Item{}
 	for _, it := range lib.Items {

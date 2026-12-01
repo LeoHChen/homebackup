@@ -130,6 +130,12 @@ and edit it:
 | `drive` | **My Files**: the writable drive shown in Finder and Files |
 | `search` | Optional. Photo search with your own model server; see [Search photos by description](#search-photos-by-description) |
 | `sharing` | Optional. The public address for share links, and Cloudflare Access for invite-only albums; see [Share albums](#share-albums) |
+| `map` | Optional. A tile server for the map's background; see [Places and the map](#places-and-the-map). Without it the map is drawn from data inside the server. |
+
+A phone's backup and a Takeout import do not store a photo the server
+already holds in **My Files**, in a phone's backup, or in a Takeout import
+(the same bytes, whatever the name). To store such copies anyway, give the
+source `"options": { "copies": "keep" }`.
 
 Remove sources you don't use. Create the root folder first, then do a test run:
 
@@ -295,7 +301,11 @@ Security → Extensions). Finder catches up within a minute.
 The app has four parts:
 - **Photos:** everything on the server, newest first.
 - **Backup:** automatic backup of the photo library. Originals are
-  downloaded from iCloud Photos when needed.
+  downloaded from iCloud Photos when needed. A run starts when the app
+  opens, a few seconds after a new photo appears while the app is awake,
+  and from time to time in the background when iOS allows it.
+- **Free up space** (in Settings): removes photos from the phone that are
+  safely on the server; see below.
 - **Files:** browse every source.
 - **Files app:** each source appears as a location in the Files app.
 
@@ -309,6 +319,26 @@ Until it is on TestFlight, install it with Xcode:
 4. Open the app, choose your server, check the key, and enter the code.
 5. In **Settings**, turn on **Back up this device's photos** and allow access
    to Photos.
+
+**What a backup run does.** The phone first asks the server which photos it
+already has, going by file name, size, and capture time. That settles, in
+seconds and without downloading anything, a library you copied to the
+server from a computer earlier. The remaining photos are fetched (from
+iCloud if they are not on the phone), fingerprinted with SHA-256, and
+uploaded; a photo whose fingerprint the server already holds is not sent.
+Only originals are backed up, not edits, albums, or favorites.
+
+**Free up space.** *Settings → Free up space on this iPhone* lists the
+photos that can go: those whose originals this phone fingerprinted itself
+and whose fingerprints the server holds at that moment, in a place that
+keeps its files, with the file on its disk at full size. Photos that were
+only matched by name, edited photos, and (unless you say otherwise)
+favorites and recent photos stay. The server is asked again right before
+deleting, iOS asks you to confirm, and the photos stay in Recently Deleted
+for 30 days. With iCloud Photos on, removing a photo from the phone
+removes it from iCloud and your other Apple devices too: the copy on your
+home server is then the one you have. This screen has been built and
+unit-tested but not yet tried on a phone; start with a few photos.
 
 ## Google Drive setup
 
@@ -345,6 +375,26 @@ Photos are stored as `<year>/<month>/<name>` using the capture time from the
 Takeout metadata, with the file date set to the capture time. Photos repeated
 in albums, and photos already imported from an earlier Takeout, are stored
 once. Imported archives are remembered; you can delete them afterwards.
+
+What Google Photos knows beyond the file comes along: the **description**
+you wrote, the **place** (also one you set by hand), the **albums**, the
+**people** you named, and whether it is a favorite. The viewer shows them,
+the place puts the picture on the map, and the description is searched.
+Pictures in Google's trash are left out.
+
+A picture the server already holds (the same bytes, for example the
+original that also came from your phone or computer) is not stored a
+second time; what Google Photos knew about it is attached to the copy that
+is there. Google's "Storage saver" quality recompresses photos, so those
+differ from your originals and are stored; in the timeline such a pair
+usually shows as one stack.
+
+For several Google accounts, use one source and one inbox per account:
+
+```json
+{ "id": "gphotos-anna", "type": "gphotos-takeout", "schedule": "24h", "options": { "inbox": "/Volumes/Backup/takeout-anna" } },
+{ "id": "gphotos-ben",  "type": "gphotos-takeout", "schedule": "24h", "options": { "inbox": "/Volumes/Backup/takeout-ben" } }
+```
 
 ## Search photos by description
 
@@ -398,6 +448,45 @@ Dates, places, and cameras are read by the server itself, without the
 model server; a picture shows up in the timeline within a minute of
 arriving, described or not.
 
+### Places and the map
+
+Most phone photos record where they were taken. The server turns those
+coordinates into a town, region, and country with a list of the world's
+towns that is built into the program; nothing is looked up anywhere.
+
+- **Explore → Places** shows the towns you have the most pictures from,
+  then every country and region. Click one for its pictures.
+- **Map** shows the whole library on a map of the world. Pictures taken
+  near each other are one circle with a count; zoom in and it splits.
+  Click a circle to see its pictures beside the map.
+- The viewer's **Info** names the place and links to both.
+- **Search** understands places: `kyoto`, `beach in hawaii`,
+  `photos from japan in 2019`. A place limits the search to pictures taken
+  there (within 15 to 40 km of a town, depending on its size). A picture
+  without coordinates still counts when its description names the place.
+  A name is read as a place only when your library has pictures from
+  there; otherwise it is a word to look for.
+
+The map needs no internet: it draws country outlines, state borders,
+lakes, and town names from data inside the server. That is enough to see
+where pictures are from, but it has no streets. For a street map, name a
+tile server:
+
+```json
+"map": {
+  "tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  "attribution": "© OpenStreetMap contributors"
+}
+```
+
+Then your browser fetches map images from that server, which sees which
+parts of the world you look at and, usually, the address of your
+dashboard; it never sees a photo. Check the tile server's usage policy.
+
+Far from any town (a desert, a mountain range) a picture gets only its
+country; on the open sea, nothing. The nearest town is sometimes a suburb
+or a ward of the city you would name; search reaches across those.
+
 ### Ask in your own words
 
 A search of three words or more is first read by the vision model, which
@@ -409,6 +498,7 @@ works out what you mean:
 | `my latest videos` | videos, newest first |
 | `receipts from costco in 2025` | "Costco receipt" · documents first · 2025 |
 | `the first photos I took with the nikon` | everything from that camera, oldest first |
+| `what we ate in lisbon` | "a meal on a restaurant table", "street food" · taken in Lisbon |
 
 The line under the search box shows what it understood, and the order can
 be changed there (best match, newest, oldest). When a request depends on
@@ -418,8 +508,9 @@ best guess and asks a question back, with suggestions to click.
 Results come in two steps: at once by the words as typed, then, a few
 seconds later, by what the model understood. One or two words ("yosemite",
 "birthday cake") are searched as they are. Years, months, seasons, "last
-week", "videos", "newest", and camera names are also understood without
-the model, so they work while it is off.
+week", "videos", "newest", camera names, and places ("in lisbon", or just
+"lisbon") are also understood without the model, so they work while it is
+off.
 
 To check that searches still find what they should after changing a model,
 keep a file of requests and expected pictures and run
@@ -433,8 +524,11 @@ keep a file of requests and expected pictures and run
 ```
 
 `want` and `not` list files that must or must not be among the first `top`
-results (default 20), `every` is a word each of them must mention, and
-`min` the least number of results.
+results (default 20), `every` is a word each of them must mention (in its
+description or in the name of the place it was taken in), and `min` the
+least number of results. `"place": "Kyoto"` requires that the request is
+read as pictures taken there, and `"noPlace": true` that it is not read as
+a place at all (for a word such as "orange").
 
 ### What to expect
 
@@ -644,7 +738,17 @@ A `device-upload` source (e.g. `"iphone"`) receives files pushed by the apps
 through the resumable upload API (`/api/v1/uploads`): create a session,
 send chunks with `Upload-Offset`, then complete; the server verifies the
 SHA-256. Interrupted uploads resume where they stopped; unfinished sessions
-are removed after 7 days.
+are removed after 7 days. When the server already holds the content
+(the same SHA-256, in any source that keeps its files), creating the
+session answers `"status": "exists"` with that file and nothing is sent.
+
+`POST /api/v1/backup/known` takes `{"items": [{"name", "size", "taken"}]}`
+and says, per item, whether the server has that very file (same name,
+size, and capture instant), so a phone need not fetch an original to find
+out. `POST /api/v1/backup/check` takes `{"sha256": [...]}` and returns
+which fingerprints are `held` right now (live, in a source that keeps its
+files, on disk at full size) and which are `missing`: what "safe to delete
+from the phone" rests on.
 
 ### My Files (drive source)
 
@@ -663,12 +767,12 @@ Every change keeps the previous version and the trash, as for other sources.
 ### Search
 
 `GET /api/v1/search?q=<request>&limit=60&source=<id>&sort=<order>` returns
-`{"mode", "total", "understood", "items": [{"file", "caption", "tags", "text", "score", "copies", "taken"}]}`,
+`{"mode", "total", "understood", "items": [{"file", "caption", "tags", "text", "score", "copies", "taken", "place"}]}`,
 one item per distinct picture. `understood` says what the request was
-taken to mean: `queries`, `when`, `media`, `camera`, `sort`, and sometimes
-a question back (`ask`, `options`). `mode` is `semantic`, `keyword` when
-the model server did not answer, or `browse` when the request was only
-about time, kind, or camera. `sort` is `relevance`, `newest`, or `oldest`;
+taken to mean: `queries`, `when`, `media`, `camera`, `place`, `sort`, and
+sometimes a question back (`ask`, `options`). `mode` is `semantic`,
+`keyword` when the model server did not answer, or `browse` when the
+request was only about time, place, kind, or camera. `sort` is `relevance`, `newest`, or `oldest`;
 `plain=1` answers at once without asking the model what the request means. `GET /api/v1/search/status`
 reports whether search is set up, how many items are described, and the
 most common tags. `GET /api/v1/files/{id}/labels` returns one file's
@@ -691,12 +795,31 @@ first, with a tile count each; `GET /api/v1/timeline/2024-05` returns that
 month's tiles (`id`, capture time `t`, `video`, `dur`, `live`, `stack`, and
 `ph`, a 4 × 4 colour placeholder). `GET /api/v1/files/{id}/info` returns
 everything known about one file: date and where it comes from, zone,
-camera, size, place, description, Live Photo video, and stack. Capture
-times are wall-clock times without a zone (`2024-05-14T10:22:33`).
+camera, size, coordinates and `place` (town, region, country),
+description, Live Photo video, and stack, plus what Google Photos knew
+(`note`, `albums`, `people`). Capture times are wall-clock times without a
+zone (`2024-05-14T10:22:33`).
 
 `POST /api/v1/session` sets a cookie that stands for the device token on
 thumbnails and file contents only, so a web page can use `<img>` and
 `<video>`; `content?inline=1` serves a video for playing in place.
+
+### Places and the map
+
+`GET /api/v1/places` returns the `countries`, `regions`, and `towns` the
+pictures were taken in, the one with the most first, each with a `key`,
+`label`, `count`, a `cover` file, and the dates of its first and last
+picture. `GET /api/v1/places/photos?place=<key>` lists a place's pictures
+as timeline tiles, newest first (`limit`, `offset`); `cluster=<key>` and
+`bbox=west,south,east,north` do the same for a cluster of the map and for
+a box of coordinates.
+
+`GET /api/v1/map?zoom=<0-22>&bbox=…` groups the pictures inside the box
+for a map at that zoom (Web Mercator, 256 points at zoom 0): `clusters`
+with `lat`, `lon`, `count`, `box`, `cover`, `place`, and a `key` for
+`/places/photos`. `GET /api/v1/map/labels?bbox=…&limit=` returns the
+largest towns in a box, and `GET /api/v1/map/world` the outlines the
+dashboard draws (gzip-compressed JSON).
 
 ### Shared albums
 
@@ -720,3 +843,8 @@ macOS), `heif-convert`, or `ffmpeg` (`brew install ffmpeg` or
 ## License
 
 MIT
+
+The place names built into the server come from
+[GeoNames](https://www.geonames.org/) (CC BY 4.0), and the map outlines
+from [Natural Earth](https://www.naturalearthdata.com/) (public domain).
+See [`internal/places/README.md`](internal/places/README.md).

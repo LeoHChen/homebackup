@@ -1,7 +1,9 @@
 # Photos roadmap: a personal Google Photos on the home server
 
-Status: M0 and M1 are built, and the first part of M7 (2026-12-01). The
-remaining milestones are ordered by what unlocks the most; none has a date.
+Status: M0, M1, and M3 are built, M2 is built except for trying the
+iPhone app on a phone and importing the Google accounts, and the first
+part of M7 is built (2026-12-01). The remaining milestones are ordered by
+what unlocks the most; none has a date.
 
 ## Goal
 
@@ -36,8 +38,11 @@ up — with the photos, the index, and the models all at home.
 | Stacks of similar shots; view-only share links | Done |
 | Capture date, zone, GPS, camera, size, and duration per file in the index | Done |
 | Timeline across all sources, with a full-window viewer | Done |
-| Map, people, albums, memories | Missing |
-| iPhone photo backup | Designed (design.md step 3), not built |
+| Town, region, and country of every picture with coordinates, without a lookup service | Done |
+| Places in Explore, a map with clusters, search by place | Done |
+| Google Takeout import with descriptions, places, albums, and people | Done; albums and people are stored and shown, pages for them come with M4 and M5 |
+| iPhone photo backup that skips what the server holds; "Free up space" | Built, compiled, and unit-tested; not yet tried on a phone |
+| People, albums, memories | Missing |
 
 ## What Google Photos does, and what to do about it
 
@@ -46,12 +51,12 @@ not useful for one person at home, or needs generative models.
 
 | Area | Google Photos | Here |
 |---|---|---|
-| Backup | Phone backup, original or reduced quality, "Free up space" on the device, 30-day trash | Build (M2). Originals only. Trash and versions exist. |
+| Backup | Phone backup, original or reduced quality, "Free up space" on the device, 30-day trash | Built (M2), to be tried on a phone. Originals only. Trash and versions exist. |
 | Timeline | Date grid with a floating date while scrolling | Built (M1) |
-| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things, text, dates, cameras, and sorting: done. Places: M3. People: M4. |
+| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things, text, dates, cameras, places, and sorting: done. People: M4. |
 | Ask Photos | Conversational search and answers (Gemini, opt-in, still experimental) | Requests are read by the local model, which can ask back: built. Answers in words: M7. |
 | People and pets | Face groups: name, merge, hide, choose cover; pets with people | Build (M4) |
-| Places | Places collection | Build (M3), with a map |
+| Places | Places collection | Built (M3), with a map |
 | Collections | Favorites, Screenshots, Documents, Videos, Recently added, Archive, Locked folder | Build: screenshots and documents exist as kinds; the rest in M5 |
 | Albums | Albums, auto-updating albums by face group | Build (M5); auto albums by person, place, or tag |
 | Memories | Time-based and themed memories, year recap | Build (M6): on this day, trips, year in review |
@@ -96,31 +101,59 @@ when a model or a rule changes.
 Left for later: day headers and a justified (non-square) grid; Takeout
 sidecar places and descriptions (M2); zooming in the viewer.
 
-### M2. Keep it current: iPhone backup and Google Takeout
+### M2. Keep it current: iPhone backup and Google Takeout (built; to be tried)
 
-- **iPhone app** (design.md step 3): background backup of new photos into
-  the `iphone` source, skipping content the server already has by hash.
-- **Google Takeout import** for the old Google Photos library: the
-  importer exists; add dates, GPS, descriptions, and albums from the JSON
-  sidecars into the index.
-  - [ ] TODO: export every Google Photos account with Takeout (one source
-    per account), import, and merge into the dated folders without
-    duplicating what is already there.
-- **"Safe to delete from phone" list:** what is verified on the server.
+- **iPhone app:** a backup run first asks the server which originals it
+  has by name, size, and capture time (nothing is downloaded for those),
+  then fingerprints and uploads the rest. The server stores nothing whose
+  content it already holds, in whatever source. A run starts when the app
+  opens, shortly after a new photo while the app is awake, and from a
+  background task when iOS grants one.
+- **Google Takeout import:** dates, places (also those set by hand),
+  descriptions, albums, people, and favorites from the JSON sidecars are
+  kept in the catalog by content hash (they cannot be made again once the
+  export is deleted), shown in the viewer, used for the map, and searched.
+  Content the server already holds is not stored again; what Google knew
+  is attached to the copy that is there. Trashed items are left out.
+- **Free up space:** the phone lists what is safe to delete: photos whose
+  originals it fingerprinted itself and whose fingerprints the server
+  holds at that moment, on disk, in a source that keeps its files.
 
-Size: large (mostly app work). Done when a photo taken today is searchable
-tomorrow without touching a computer.
+Still to do:
 
-### M3. Places and a map
+- [ ] Try the iPhone app on a phone: a first run against a large library,
+  a background run, and "Free up space" with a few photos.
+- [ ] Export every Google Photos account with Takeout (one source and one
+  inbox per account) and import.
+- Uploads stop when iOS suspends the app. A background upload session
+  would let a long first run finish unattended.
+- Edits, albums, and favorites made on the phone are not backed up.
+- `.tgz` Takeout exports must be extracted first.
 
-- **Offline reverse geocoding:** GPS to city, region, country with the
-  GeoNames places dataset shipped beside the binary. No lookup service.
-- **Places** in Explore, a place line in the info panel, and place words
-  in search ("Lisbon", "Yosemite").
-- **Map view** with clustered photos. Decision needed: online map tiles
-  (simple) or a downloaded tile file served by the server (fully offline).
+Done when a photo taken today is searchable tomorrow without touching a
+computer.
 
-Size: medium. Depends on M1.
+### M3. Places and a map (done)
+
+- **Offline reverse geocoding:** coordinates to town, region, and country
+  with the GeoNames list of towns of 500 people and more, built into the
+  binary (3.4 MB). A large town pulls harder than a nearer small one, so
+  a picture is in the city rather than in the suburb next to it. Far from
+  any town the country comes from the map outlines.
+- **Places** in Explore, a place line in the info panel, a page per place,
+  and place words in search ("Lisbon", "beach in Hawaii"): a name the
+  library has pictures from limits the search to pictures taken there,
+  any other is searched as a word. The model is told the library's main
+  places and returns a place of its own.
+- **Map view** with clusters that show the newest picture and a count.
+  The decision on tiles: the map is drawn from Natural Earth outlines and
+  GeoNames town names built into the server (0.25 MB), so nothing leaves
+  home by default; a tile server can be named in the configuration for
+  streets, at the cost of that server seeing which areas are looked at.
+
+Left for later: places for pictures without coordinates (from pictures
+taken minutes before and after with another camera); names of parks,
+landmarks, and neighbourhoods; trips (M6).
 
 ### M4. People and pets
 
@@ -174,9 +207,9 @@ Size: medium. Depends on M1; trips depend on M3.
   "what did we eat on the trip last May?" into a plan: what the pictures
   show, in up to three phrasings, plus dates, kind, camera, and order. It
   asks a question back when the request depends on something the library
-  cannot know. Still to do: place and people filters (after M3 and M4),
-  follow-up questions that remember the conversation, and answers in
-  words that cite the photos used.
+  cannot know, and limits the search to a place. Still to do: people
+  filters (after M4), follow-up questions that remember the conversation,
+  and answers in words that cite the photos used.
 - **Better matching:** add an image embedding model (SigLIP 2 family) for
   "find similar" and for things captions miss; replace the text embedding
   model with a multilingual one so Chinese queries need no translation.
@@ -195,8 +228,9 @@ Size: medium. Depends on M1, M3, M4 for the filters to mean anything.
   photos, and run it when a model or the ranking changes
   (`homebackupd search-check`, built).
 - **Index schema:** `search.db` has a table for file metadata and grows
-  tables for places, faces, people, and albums. Albums, names, and favorites are not derivable, so
-  that part must be backed up with the catalog.
+  tables for faces and people. Places are worked out from coordinates
+  each time. Albums, names, and favorites are not derivable, so they live
+  in the catalog (`origins` today) and are backed up with it.
 
 ## Sources
 

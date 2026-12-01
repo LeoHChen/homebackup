@@ -312,7 +312,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, map: renderMap, place: renderPlace, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 // What a page set up outside its own elements (observers, window listeners)
@@ -356,6 +356,7 @@ function route() {
   closeModal();
   closeViewer(true);
   $('#main').classList.toggle('wide', name === 'photos');
+  $('#main').classList.toggle('full', name === 'map');
   $('#search-input').value = name === 'search' ? (params.get('q') || '') : '';
   const main = $('#main');
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
@@ -911,29 +912,16 @@ async function renderPhotos(params, main) {
   }
 
   function tileOf(m, it, i) {
-    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
-    const t = h('div', { class: 'tile tl-tile' }, img);
-    if (it.ph) { const u = placeholderURL(it.ph); if (u) t.style.backgroundImage = 'url(' + u + ')'; }
-    if (mediaCookie) {
-      img.addEventListener('load', () => img.classList.add('in'), { once: true });
-      img.addEventListener('error', () => img.remove(), { once: true });
-      img.src = thumbURL(it.id, 'small');
-    } else {
-      img.classList.add('in');
-      lazyThumb(img, it.id, 'small');
-    }
+    const t = baseTile(it);
     const d = wallDate(it.t);
     const prev = i > 0 ? m.items[i - 1].t.slice(0, 10) : '';
     if (d && it.t.slice(0, 10) !== prev) {
       t.append(h('span', { class: 'tl-day' }, d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })));
     }
-    if (it.video) t.append(h('span', { class: 'tl-kind' }, '▶ ' + (it.dur ? fmtDuration(it.dur) : '')));
     if (it.stack) {
       t.append(h('button', { class: 'stack-badge', title: 'Show the ' + (it.stack.count - 1) + ' similar ' + (it.stack.count === 2 ? 'picture' : 'pictures'),
         onclick: e => { e.stopPropagation(); openViewer(timelineSeq(m, i), { stack: it.stack.id }); } }, '+' + (it.stack.count - 1)));
     }
-    if (d) t.title = d.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
-    t._file = { id: it.id };
     t.addEventListener('click', () => openViewer(timelineSeq(m, i)));
     return t;
   }
@@ -1230,7 +1218,7 @@ function infoPanel(info) {
   const d = wallDate(info.taken);
   const size = [info.width && info.height ? info.width.toLocaleString() + ' × ' + info.height.toLocaleString() : '', fmtBytes(f.size)].filter(Boolean).join(' · ');
   const folder = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
-  const place = info.lat != null && info.lon != null ? info.lat.toFixed(5) + ', ' + info.lon.toFixed(5) : '';
+  const coords = info.lat != null && info.lon != null ? info.lat.toFixed(5) + ', ' + info.lon.toFixed(5) : '';
   const go = (name, params) => {
     closeViewer(true);
     if (history.state && history.state.viewer) history.replaceState(null, '');
@@ -1241,6 +1229,7 @@ function infoPanel(info) {
       h('b', null, d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })),
       info.dateFrom === 'folder' ? null : h('div', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (info.zone ? ' (UTC' + info.zone + ')' : '')),
       DATE_NOTES[info.dateFrom] ? h('div', { class: 'hint' }, DATE_NOTES[info.dateFrom]) : null) : null,
+    info.note ? h('p', { class: 'pv-caption', title: info.from === 'google-photos' ? 'The description from Google Photos' : 'Your description' }, '“' + info.note + '”') : null,
     l && l.caption ? h('p', { class: 'pv-caption' }, l.caption) : null,
     l && (l.tags || []).length ? h('div', { class: 'tagchips' }, l.tags.map(t => h('button', { onclick: () => go('search', { tag: t }) }, t))) : null,
     l && l.text ? h('p', { class: 'hint', style: 'margin-top:8px' }, 'Text in the picture: ' + l.text) : null,
@@ -1249,8 +1238,12 @@ function infoPanel(info) {
       info.camera ? [h('dt', null, 'Camera'), h('dd', null, info.camera)] : null,
       h('dt', null, 'Size'), h('dd', null, size),
       info.duration ? [h('dt', null, 'Length'), h('dd', null, fmtDuration(info.duration))] : null,
-      place ? [h('dt', null, 'Place'), h('dd', null, place, ' ',
-        h('a', { href: 'https://www.openstreetmap.org/?mlat=' + info.lat + '&mlon=' + info.lon + '#map=14/' + info.lat + '/' + info.lon, target: '_blank', rel: 'noopener noreferrer', title: 'Opens openstreetmap.org with these coordinates' }, 'map ↗'))] : null,
+      coords ? [h('dt', null, 'Place'), h('dd', null,
+        info.place ? h('a', { href: '#', title: 'Every picture taken there', onclick: e => { e.preventDefault(); go('place', { key: info.place.key }); } }, info.place.label) : coords, ' · ',
+        h('a', { href: '#', onclick: e => { e.preventDefault(); go('map', { lat: info.lat, lon: info.lon, z: 13, pin: 1 }); } }, 'map'),
+        info.place ? h('div', { class: 'hint small' }, coords) : null)] : null,
+      (info.albums || []).length ? [h('dt', null, info.albums.length === 1 ? 'Album' : 'Albums'), h('dd', null, info.albums.join(', '))] : null,
+      (info.people || []).length ? [h('dt', null, 'People'), h('dd', null, info.people.join(', '))] : null,
       h('dt', null, 'File'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, f.name),
       h('dt', null, 'Folder'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, h('a', { href: '#', onclick: e => { e.preventDefault(); go('files', { source: f.source, path: folder }); } }, folder || '(top level)')),
       info.live ? [h('dt', null, 'Live Photo'), h('dd', null, h('button', { class: 'small', onclick: () => download(info.live) }, 'Download the video'))] : null,
@@ -1446,9 +1439,10 @@ async function renderSearch(params, main) {
     if (u.when) chips.push(h('span', { class: 'chip when' }, '🗓 ' + u.when));
     if (u.media) chips.push(h('span', { class: 'chip when' }, { video: 'Videos', screenshot: 'Screenshots', document: 'Documents' }[u.media] || u.media));
     if (u.camera) chips.push(h('span', { class: 'chip when' }, '📷 ' + u.camera));
+    if (u.place) chips.push(h('span', { class: 'chip when' }, '📍 ' + u.place));
     const order = h('select', { class: 'sort', 'aria-label': 'Order', onchange: () => again({ sort: order.value }) },
       [['relevance', 'Best match first'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, t]) => h('option', { value: v, selected: v === u.sort }, t)));
-    const shown = u.smart || u.when || u.media || u.camera;
+    const shown = u.smart || u.when || u.media || u.camera || u.place;
     plan.replaceChildren(
       h('div', { class: 'planbar' },
         shown ? h('span', { class: 'hint' }, u.smart ? 'Looking for' : 'Searching') : null,
@@ -1716,6 +1710,7 @@ function wordCloud(words, width) {
 async function renderExplore(params, main) {
   main.replaceChildren(pageHead('Explore'), h('p', { class: 'muted' }, 'Loading…'));
   let r;
+  const places = api('GET', '/places?limit=120').catch(() => null);
   try { r = await api('GET', '/search/explore'); }
   catch (e) {
     if (e.status !== 404) throw e;
@@ -1741,7 +1736,7 @@ async function renderExplore(params, main) {
   const kinds = (r.kinds || []).length ? h('div', { class: 'explore-group' },
     h('h3', null, 'Types'),
     h('div', { class: 'explore-row' }, r.kinds.map(k => tile(KIND_NAMES[k.kind] || k.kind, k.count, k.cover, () => nav('search', { kind: k.kind }))))) : null;
-  main.replaceChildren(head, cloudSlot, ...groups, kinds,
+  main.replaceChildren(head, cloudSlot, placesSection(await places), ...groups, kinds,
     groups.length ? null : h('p', { class: 'hint' }, 'Groups such as People, Places, and Food appear here once the server has sorted the tags.'));
   // The cloud is laid out for the width it gets, and again when that changes.
   let lastW = 0;
@@ -1754,6 +1749,481 @@ async function renderExplore(params, main) {
   draw();
   const onResize = () => { if (cloudSlot.isConnected) draw(); else window.removeEventListener('resize', onResize); };
   window.addEventListener('resize', onResize);
+}
+
+// ---------- places and the map ----------
+// A tile for one picture of the library, as the timeline and the place
+// pages show it: the placeholder first, then the thumbnail.
+function baseTile(it) {
+  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+  const t = h('div', { class: 'tile tl-tile' }, img);
+  if (it.ph) { const u = placeholderURL(it.ph); if (u) t.style.backgroundImage = 'url(' + u + ')'; }
+  if (mediaCookie) {
+    img.addEventListener('load', () => img.classList.add('in'), { once: true });
+    img.addEventListener('error', () => img.remove(), { once: true });
+    img.src = thumbURL(it.id, 'small');
+  } else {
+    img.classList.add('in');
+    lazyThumb(img, it.id, 'small');
+  }
+  if (it.video) t.append(h('span', { class: 'tl-kind' }, '▶ ' + (it.dur ? fmtDuration(it.dur) : '')));
+  const d = wallDate(it.t);
+  if (d) t.title = d.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+  t._file = { id: it.id };
+  return t;
+}
+
+// A sequence for the viewer over a list of such pictures.
+function itemSeq(items, i) {
+  return {
+    get item() { const it = items[i]; return { id: it.id, video: it.video }; },
+    async step(dir) { if (i + dir < 0 || i + dir >= items.length) return false; i += dir; return true; },
+    get position() { return items.length > 1 ? (i + 1) + ' of ' + items.length : ''; },
+  };
+}
+
+// The tiles of items[from...]; a click opens the viewer on the whole list.
+function photoTiles(items, from = 0) {
+  return items.slice(from).map((it, k) => {
+    const i = from + k;
+    const t = baseTile(it);
+    if (it.stack) {
+      t.append(h('button', { class: 'stack-badge', title: 'Show the ' + (it.stack.count - 1) + ' similar ' + (it.stack.count === 2 ? 'picture' : 'pictures'),
+        onclick: e => { e.stopPropagation(); openViewer(itemSeq(items, i), { stack: it.stack.id }); } }, '+' + (it.stack.count - 1)));
+    }
+    t.addEventListener('click', () => openViewer(itemSeq(items, i)));
+    return t;
+  });
+}
+
+function dateSpan(first, last) {
+  const a = wallDate(first), b = wallDate(last);
+  if (!a || !b) return '';
+  const f = d => d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  return f(a) === f(b) ? f(a) : f(a) + ' – ' + f(b);
+}
+
+// #/place?key=JP.40/kyoto shows the pictures taken in a town, region, or
+// country; #/place?cluster=...&at=lat,lon&title=... those of a cluster of
+// the map.
+async function renderPlace(params, main) {
+  const key = params.get('key'), cluster = params.get('cluster'), bbox = params.get('bbox');
+  const at = (params.get('at') || '').split(',').map(Number);
+  const items = [];
+  const title = h('h1', null, params.get('title') || 'Place');
+  const info = h('span', { class: 'hint' });
+  const grid = h('div', { class: 'tl-grid pg' });
+  const more = h('div', { class: 'more-row' });
+  const holder = h('div');
+  const actions = h('div', { class: 'row' });
+  const sel = selectionFor(grid, holder, () => title.textContent);
+  main.replaceChildren(h('div', { class: 'page-head' }, title, actions), holder, grid, more);
+  const load = async () => {
+    more.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    const r = await api('GET', '/places/photos?limit=300&offset=' + items.length + (key ? '&place=' + encodeURIComponent(key) : cluster ? '&cluster=' + encodeURIComponent(cluster) : '&bbox=' + encodeURIComponent(bbox || '')));
+    const from = items.length;
+    items.push(...(r.items || []));
+    grid.append(...photoTiles(items, from));
+    sel.paint();
+    const p = r.place;
+    if (p) title.textContent = p.label;
+    const span = p ? dateSpan(p.first, p.last) : (items.length ? dateSpan(items[items.length - 1].t, items[0].t) : '');
+    info.textContent = r.total.toLocaleString() + (r.total === 1 ? ' picture' : ' pictures') + (span ? ' · ' + span : '');
+    let onMap = null;
+    if (p && p.lat != null) onMap = { lat: p.lat, lon: p.lon, z: 11 };
+    else if (at.length === 2 && isFinite(at[0]) && isFinite(at[1])) onMap = { lat: at[0], lon: at[1], z: 12 };
+    actions.replaceChildren(info,
+      h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
+      onMap ? h('button', { class: 'small', onclick: () => nav('map', onMap) }, 'Show on map') : h('a', { class: 'small', href: '#/map' }, 'Map'),
+      h('a', { href: '#/explore', class: 'small' }, '← Explore'));
+    more.replaceChildren(items.length < r.total ? h('button', { onclick: () => load().catch(e => toast(friendly(e), 'err')) }, 'Show more (' + (r.total - items.length).toLocaleString() + ' left)') : '');
+    if (!r.total) grid.replaceChildren(h('div', { class: 'empty' }, 'No pictures here.'));
+  };
+  await load();
+}
+
+// The Places part of the Explore page.
+function placesSection(pl) {
+  if (!pl || !pl.located) return null;
+  const tile = g => {
+    const img = g.cover ? h('img', { alt: g.label, loading: 'lazy' }) : null;
+    const el = h('a', { class: 'explore-tile', title: g.label, onclick: () => nav('place', { key: g.key }) }, img,
+      h('div', { class: 'label' }, g.name, h('small', null, g.count.toLocaleString())));
+    if (img) lazyThumb(img, g.cover, 'small');
+    if (g.ph) { const u = placeholderURL(g.ph); if (u) { el.style.backgroundImage = 'url(' + u + ')'; el.style.backgroundSize = 'cover'; } }
+    return el;
+  };
+  const row = h('div', { class: 'explore-row' });
+  const towns = pl.towns || [];
+  let shown = 0;
+  const moreBtn = h('button', { class: 'small', onclick: () => grow(48) }, 'More places');
+  const grow = n => {
+    row.append(...towns.slice(shown, shown + n).map(tile));
+    shown = Math.min(towns.length, shown + n);
+    moreBtn.classList.toggle('hidden', shown >= towns.length);
+  };
+  grow(12);
+  const chips = list => h('div', { class: 'tagchips', style: 'margin-top:10px' },
+    list.map(g => h('button', { onclick: () => nav('place', { key: g.key }) }, g.name, h('span', { class: 'n' }, g.count.toLocaleString()))));
+  return h('div', { class: 'explore-group' },
+    h('h3', null, 'Places ', h('a', { href: '#/map', style: 'text-transform:none;letter-spacing:0;font-weight:500;margin-left:8px' }, 'Open the map →')),
+    row,
+    h('div', { class: 'row', style: 'margin-top:10px' }, moreBtn,
+      h('span', { class: 'hint' }, pl.located.toLocaleString() + ' of ' + pl.pictures.toLocaleString() + ' pictures say where they were taken.')),
+    (pl.countries || []).length > 1 ? chips(pl.countries) : null,
+    (pl.regions || []).length > 1 ? chips(pl.regions.slice(0, 30)) : null);
+}
+
+// The map. Positions are on a square map of the world (Web Mercator) with
+// x and y from 0 to 1; at zoom z that square is 256 * 2^z points wide.
+const mercX = lon => (lon + 180) / 360;
+const mercY = lat => {
+  const s = Math.sin(Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180);
+  return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+};
+const unmercY = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;
+const wrapLon = lon => ((lon + 180) % 360 + 360) % 360 - 180;
+
+// The outlines of countries, state borders, and lakes that the server
+// carries, turned into map positions once.
+let worldShapes = null;
+function loadWorld() {
+  if (!worldShapes) {
+    worldShapes = api('GET', '/map/world').then(w => {
+      const k = 1 / w.scale;
+      const ring = r => {
+        const out = new Float64Array(r.length);
+        let x = 0, y = 0;
+        for (let i = 0; i + 1 < r.length; i += 2) { x += r[i]; y += r[i + 1]; out[i] = mercX(x * k); out[i + 1] = mercY(y * k); }
+        return out;
+      };
+      return {
+        land: w.land.map(l => ({ name: l.n, zoom: l.z || 0, lx: mercX(l.l[0]), ly: mercY(l.l[1]), x0: mercX(l.b[0]), x1: mercX(l.b[2]), y0: mercY(l.b[3]), y1: mercY(l.b[1]), rings: l.r.map(ring) })),
+        lines: w.lines.map(ring), lakes: w.lakes.map(ring),
+      };
+    });
+    worldShapes.catch(() => { worldShapes = null; });
+  }
+  return worldShapes;
+}
+
+async function renderMap(params, main) {
+  let pl;
+  try { pl = await api('GET', '/places?limit=1'); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    main.replaceChildren(pageHead('Map'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+      ? 'The map needs the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
+      : 'This server is too old for the map. Update homebackupd.'));
+    return;
+  }
+  if (!pl.located) {
+    main.replaceChildren(pageHead('Map'), h('div', { class: 'empty' }, 'No picture says where it was taken yet. Photos from a phone usually do; the server reads that in the background.'));
+    return;
+  }
+  const tiles = pl.tiles && pl.tiles.url ? pl.tiles : null;
+  const canvas = h('canvas', { class: 'map-canvas', tabindex: '0', 'aria-label': 'Map of where your pictures were taken' });
+  const pins = h('div', { class: 'map-pins' });
+  const panel = h('aside', { class: 'map-panel hidden' });
+  const credit = h('div', { class: 'map-credit' }, tiles ? (tiles.attribution || '') : 'Outlines: Natural Earth · Towns: GeoNames');
+  const wrap = h('div', { class: 'map-wrap' }, canvas, pins,
+    h('div', { class: 'map-zoom' },
+      h('button', { 'aria-label': 'Zoom in', onclick: () => zoomAt(W / 2, H / 2, 1) }, '+'),
+      h('button', { 'aria-label': 'Zoom out', onclick: () => zoomAt(W / 2, H / 2, -1) }, '−'),
+      h('button', { 'aria-label': 'Show every place', title: 'Show every place', onclick: () => fitAll() }, '⤢')),
+    credit, panel);
+  main.replaceChildren(
+    pageHead('Map', h('span', { class: 'hint' }, pl.located.toLocaleString() + ' of ' + pl.pictures.toLocaleString() + ' pictures say where they were taken')),
+    wrap);
+
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, cx = 0.5, cy = 0.4, z = 1;
+  let world = null, clusters = [], labels = [], focus = null;
+  const size = () => 256 * Math.pow(2, z);
+  const zMin = () => Math.max(0, Math.log2(Math.max(H, 1) / 256));
+  const zMax = tiles ? 19 : 16;
+  const sx = x => (x - cx) * size() + W / 2;
+  const sy = y => (y - cy) * size() + H / 2;
+  // The copy of a longitude's position that is nearest the middle of the view.
+  const nearX = x => x + Math.round(cx - x);
+
+  function clamp() {
+    z = Math.min(zMax, Math.max(zMin(), z));
+    const half = H / 2 / size();
+    cy = half >= 0.5 ? 0.5 : Math.min(1 - half, Math.max(half, cy));
+    cx = ((cx % 1) + 1) % 1;
+  }
+
+  let frame = 0;
+  function redraw() { if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); }); }
+
+  const tileCache = new Map();
+  function tileImage(zi, x, y) {
+    const key = zi + '/' + x + '/' + y;
+    let img = tileCache.get(key);
+    if (!img) {
+      img = new Image();
+      img.onload = redraw;
+      img.src = tiles.url.replace('{z}', zi).replace('{x}', x).replace('{y}', y);
+      tileCache.set(key, img);
+      if (tileCache.size > 400) tileCache.delete(tileCache.keys().next().value);
+    }
+    return img;
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const r = wrap.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    if (r.width !== W || r.height !== H || canvas.width !== Math.round(r.width * dpr)) {
+      W = r.width; H = r.height;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+      clamp();
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const css = getComputedStyle(wrap);
+    const color = n => css.getPropertyValue(n).trim();
+    ctx.fillStyle = color('--map-sea');
+    ctx.fillRect(0, 0, W, H);
+    const S = size();
+    const k0 = Math.floor(cx - W / 2 / S), k1 = Math.floor(cx + W / 2 / S); // which copies of the world are in view
+    if (tiles) {
+      const zi = Math.max(0, Math.min(19, Math.round(z)));
+      const n = Math.pow(2, zi), ts = S / n;
+      const x0 = Math.floor((cx - W / 2 / S) * n), x1 = Math.floor((cx + W / 2 / S) * n);
+      const y0 = Math.max(0, Math.floor((cy - H / 2 / S) * n)), y1 = Math.min(n - 1, Math.floor((cy + H / 2 / S) * n));
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+        const img = tileImage(zi, ((x % n) + n) % n, y);
+        if (img.complete && img.naturalWidth) ctx.drawImage(img, sx(x / n), sy(y / n), ts + 0.5, ts + 0.5);
+      }
+    } else if (world) {
+      const trace = (ring, k) => {
+        ctx.moveTo((ring[0] + k - cx) * S + W / 2, (ring[1] - cy) * S + H / 2);
+        for (let i = 2; i < ring.length; i += 2) ctx.lineTo((ring[i] + k - cx) * S + W / 2, (ring[i + 1] - cy) * S + H / 2);
+      };
+      const y0 = cy - H / 2 / S, y1 = cy + H / 2 / S;
+      ctx.beginPath();
+      for (let k = k0; k <= k1; k++) {
+        const v0 = cx - W / 2 / S - k, v1 = cx + W / 2 / S - k;
+        for (const l of world.land) {
+          if (l.x1 < v0 || l.x0 > v1 || l.y1 < y0 || l.y0 > y1) continue;
+          for (const ring of l.rings) { trace(ring, k); ctx.closePath(); }
+        }
+      }
+      ctx.fillStyle = color('--map-land');
+      ctx.fill('evenodd');
+      ctx.lineWidth = 1;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = color('--map-border');
+      ctx.stroke();
+      ctx.beginPath();
+      for (let k = k0; k <= k1; k++) for (const ring of world.lakes) { trace(ring, k); ctx.closePath(); }
+      ctx.fillStyle = color('--map-sea');
+      ctx.fill();
+      if (z >= 3) {
+        ctx.beginPath();
+        for (let k = k0; k <= k1; k++) for (const ring of world.lines) trace(ring, k);
+        ctx.strokeStyle = color('--map-state');
+        ctx.stroke();
+      }
+      // Names: countries from afar, towns close up. A name is left out when
+      // it would cover another.
+      const taken = clusters.map(c => { const x = sx(nearX(mercX(c.lon))), y = sy(mercY(c.lat)); return [x - c.r - 4, y - c.r - 10, x + c.r + 10, y + c.r + 4]; });
+      const write = (text, x, y, font, fill, dot) => {
+        ctx.font = font;
+        const w = ctx.measureText(text).width;
+        const box = [x - w / 2 - 4, y - 9, x + w / 2 + 4, y + 9];
+        if (box[2] < 0 || box[0] > W || box[3] < 0 || box[1] > H) return;
+        if (taken.some(t => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) return;
+        taken.push(box);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3; ctx.strokeStyle = color('--map-land'); ctx.strokeText(text, x, y);
+        ctx.fillStyle = fill; ctx.fillText(text, x, y);
+        if (dot) { ctx.beginPath(); ctx.arc(x, y + 11, 2, 0, 2 * Math.PI); ctx.fill(); }
+      };
+      if (z < 6.5) {
+        for (let k = k0; k <= k1; k++) for (const l of world.land) {
+          if (z + 1 < l.zoom) continue; // too small to name from this far
+          write(l.name, (l.lx + k - cx) * S + W / 2, sy(l.ly), '600 11.5px ' + css.fontFamily, color('--map-name'), false);
+        }
+      }
+      if (z >= 4.5) for (const t of labels) write(t.name, sx(nearX(mercX(t.lon))), sy(mercY(t.lat)) - 11, '12px ' + css.fontFamily, color('--map-town'), true);
+    }
+    if (focus) {
+      const x = sx(nearX(mercX(focus.lon))), y = sy(mercY(focus.lat));
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI);
+      ctx.fillStyle = '#e11d48'; ctx.fill();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+    }
+    for (const c of clusters) {
+      c.el.style.transform = 'translate(' + (sx(nearX(mercX(c.lon))) - c.r).toFixed(1) + 'px,' + (sy(mercY(c.lat)) - c.r).toFixed(1) + 'px)';
+    }
+  }
+
+  // What is in view, in degrees; null for the longitudes when the whole
+  // world is.
+  function viewBox(pad) {
+    const S = size(), hw = W / 2 / S * pad, hh = H / 2 / S * pad;
+    const south = unmercY(Math.min(1, cy + hh)), north = unmercY(Math.max(0, cy - hh));
+    if (hw >= 0.5) return [-180, south, 180, north];
+    return [wrapLon((cx - hw) * 360 - 180), south, wrapLon((cx + hw) * 360 - 180), north];
+  }
+
+  let asked = 0, moveTimer = null;
+  async function refresh() {
+    if (!W) return;
+    const mine = ++asked;
+    const zi = Math.round(z);
+    const box = viewBox(1.3).map(v => v.toFixed(5)).join(',');
+    try {
+      const [r, lb] = await Promise.all([
+        api('GET', '/map?zoom=' + zi + '&bbox=' + box),
+        !tiles && z >= 4.5 ? api('GET', '/map/labels?limit=40&bbox=' + viewBox(1).map(v => v.toFixed(4)).join(',')).catch(() => null) : null,
+      ]);
+      if (mine !== asked || !wrap.isConnected) return;
+      labels = lb ? lb.places || [] : [];
+      clusters = (r.clusters || []).map(c => {
+        const d = c.count >= 100 ? 64 : c.count >= 10 ? 56 : 48;
+        const img = h('img', { alt: '', draggable: 'false' });
+        const el = h('button', { class: 'map-pin', style: 'width:' + d + 'px;height:' + d + 'px', title: (c.place ? c.place + ' · ' : '') + c.count.toLocaleString() + (c.count === 1 ? ' picture' : ' pictures'),
+          onclick: () => openCluster(c) }, img, c.count > 1 ? h('b', null, c.count >= 10000 ? Math.round(c.count / 1000) + 'k' : c.count.toLocaleString()) : null);
+        if (c.ph) { const u = placeholderURL(c.ph); if (u) el.style.backgroundImage = 'url(' + u + ')'; }
+        if (mediaCookie) img.src = thumbURL(c.cover, 'small'); else loadThumb(img, c.cover, 'small');
+        return { ...c, el, r: d / 2 };
+      });
+      pins.replaceChildren(...clusters.slice().reverse().map(c => c.el)); // the largest on top
+      redraw();
+    } catch (e) { if (e.status !== 401) toast(friendly(e), 'err'); }
+  }
+  function moved() {
+    redraw();
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      if (!wrap.isConnected) return;
+      const lat = unmercY(cy).toFixed(4), lon = wrapLon(cx * 360 - 180).toFixed(4);
+      try { history.replaceState(history.state, '', '#/map?lat=' + lat + '&lon=' + lon + '&z=' + z.toFixed(2)); } catch {}
+      refresh();
+    }, 180);
+  }
+  function zoomAt(px, py, dz) {
+    const mx = cx + (px - W / 2) / size(), my = cy + (py - H / 2) / size();
+    z = Math.min(zMax, Math.max(zMin(), z + dz));
+    cx = mx - (px - W / 2) / size();
+    cy = my - (py - H / 2) / size();
+    clamp();
+    moved();
+  }
+  function fitBox(w, s, e, n, most) {
+    let x0 = mercX(w), x1 = mercX(e);
+    if (x1 < x0) x1 += 1;
+    const y0 = mercY(n), y1 = mercY(s);
+    cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
+    z = Math.min(most, Math.log2(Math.min((W - 120) / Math.max(x1 - x0, 1e-6), (H - 120) / Math.max(y1 - y0, 1e-6)) / 256));
+    clamp();
+    moved();
+  }
+  async function fitAll() {
+    const r = await api('GET', '/map?zoom=2');
+    const cs = r.clusters || [];
+    if (!cs.length) return;
+    let w = 180, s = 90, e = -180, n = -90;
+    for (const c of cs) { w = Math.min(w, c.box[0]); s = Math.min(s, c.box[1]); e = Math.max(e, c.box[2]); n = Math.max(n, c.box[3]); }
+    fitBox(w, s, e, n, 11);
+  }
+
+  // A click on a cluster lists its pictures beside the map; a single
+  // picture opens at once.
+  async function openCluster(c) {
+    const items = [];
+    const page = { cluster: c.key, at: c.lat + ',' + c.lon, title: c.place || 'Pictures here' };
+    let r;
+    try { r = await api('GET', '/places/photos?limit=300&cluster=' + encodeURIComponent(c.key)); }
+    catch (e) { toast(friendly(e), 'err'); return; }
+    items.push(...(r.items || []));
+    if (!items.length) return;
+    if (r.total === 1) { openViewer(itemSeq(items, 0)); return; }
+    const grid = h('div', { class: 'tl-grid pg' }, photoTiles(items));
+    const span = dateSpan(items[items.length - 1].t, items[0].t);
+    const title = c.place || 'Pictures here';
+    panel.replaceChildren(
+      h('div', { class: 'map-panel-head' },
+        h('div', null, h('b', null, title), h('div', { class: 'hint' }, r.total.toLocaleString() + ' pictures' + (span ? ' · ' + span : ''))),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'small', title: 'Open these on a page of their own', onclick: () => nav('place', page) }, 'Open'),
+        h('button', { class: 'small', 'aria-label': 'Close', onclick: () => panel.classList.add('hidden') }, '✕')),
+      grid,
+      r.total > items.length ? h('p', { class: 'hint', style: 'margin:10px 0 0' }, 'The newest ' + items.length + ' are shown. ', h('a', { href: '#', onclick: e => { e.preventDefault(); nav('place', page); } }, 'See all')) : null);
+    panel.classList.remove('hidden');
+    panel.scrollTop = 0;
+  }
+
+  // Dragging moves the map, two fingers or the wheel zoom it.
+  const fingers = new Map();
+  let pinch = 0;
+  canvas.addEventListener('pointerdown', e => {
+    canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    pinch = 0;
+  });
+  canvas.addEventListener('pointermove', e => {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    const r = canvas.getBoundingClientRect();
+    if (fingers.size === 1) {
+      cx -= (e.clientX - f.x) / size();
+      cy -= (e.clientY - f.y) / size();
+      f.x = e.clientX; f.y = e.clientY;
+      clamp();
+      moved();
+      return;
+    }
+    f.x = e.clientX; f.y = e.clientY;
+    const [a, b] = [...fingers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch && d) zoomAt((a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top, Math.log2(d / pinch));
+    pinch = d;
+  });
+  const lift = e => { fingers.delete(e.pointerId); pinch = 0; };
+  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointercancel', lift);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, -e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.01 : 0.0025));
+  }, { passive: false });
+  canvas.addEventListener('dblclick', e => {
+    const r = canvas.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, e.shiftKey ? -1 : 1);
+  });
+  canvas.addEventListener('keydown', e => {
+    const step = 80 / size();
+    if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1);
+    else if (e.key === '-') zoomAt(W / 2, H / 2, -1);
+    else if (e.key === 'ArrowLeft') { cx -= step; clamp(); moved(); }
+    else if (e.key === 'ArrowRight') { cx += step; clamp(); moved(); }
+    else if (e.key === 'ArrowUp') { cy -= step; clamp(); moved(); }
+    else if (e.key === 'ArrowDown') { cy += step; clamp(); moved(); }
+    else return;
+    e.preventDefault();
+  });
+  const onResize = () => { redraw(); clearTimeout(moveTimer); moveTimer = setTimeout(refresh, 180); };
+  window.addEventListener('resize', onResize);
+  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+  scheme.addEventListener('change', redraw);
+  onLeave(() => { window.removeEventListener('resize', onResize); scheme.removeEventListener('change', redraw); clearTimeout(moveTimer); });
+
+  draw(); // measures the map
+  const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon')), zz = parseFloat(params.get('z'));
+  if (isFinite(lat) && isFinite(lon)) {
+    cx = mercX(lon); cy = mercY(lat); z = isFinite(zz) ? zz : 10;
+    if (params.get('pin')) focus = { lat, lon };
+    clamp();
+    redraw();
+    refresh();
+  } else {
+    await fitAll();
+  }
+  if (!tiles) loadWorld().then(w => { world = w; redraw(); }).catch(e => { if (e.status !== 401) toast('The map outlines could not be loaded: ' + friendly(e), 'err'); });
 }
 
 // ---------- devices ----------

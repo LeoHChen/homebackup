@@ -42,6 +42,27 @@ type Item struct {
 	Modified time.Time
 	// Checksum is an optional source-provided checksum (e.g. "md5:...").
 	Checksum string
+	// Facts is what the source knows about the item besides its content.
+	// Optional.
+	Facts *Facts
+}
+
+// Facts is what a source knows about a picture that the file itself may
+// not say: Google Photos keeps descriptions, albums, and edited places and
+// dates beside the file.
+type Facts struct {
+	// From names the source of the facts: "google-photos".
+	From string
+	// Taken is when the picture was taken, zero if not known.
+	Taken time.Time
+	// Lat and Lon are where, if HasGPS.
+	HasGPS   bool
+	Lat, Lon float64
+	// Description is what the owner wrote about it.
+	Description string
+	// Albums it is in and people named in it.
+	Albums, People []string
+	Favorite       bool
 }
 
 // Change is a single change reported by a source.

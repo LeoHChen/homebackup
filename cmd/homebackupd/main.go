@@ -119,6 +119,7 @@ func run() error {
 			return fmt.Errorf("source %s: %w", sc.ID, err)
 		}
 		eng.Register(src, sc.Type, time.Duration(sc.Schedule))
+		eng.KeepCopies(sc.ID, sc.Options["copies"] == "keep")
 	}
 
 	// Paired devices authenticate with their own tokens. HOMEBACKUP_TOKEN is an
@@ -196,7 +197,12 @@ func run() error {
 	for _, sc := range cfg.Sources {
 		sourceOptions[sc.ID] = sc.Options
 	}
+	var mapTiles *api.MapTiles
+	if cfg.Map != nil && cfg.Map.Tiles != "" {
+		mapTiles = &api.MapTiles{URL: cfg.Map.Tiles, Attribution: cfg.Map.Attribution}
+	}
 	srv := &api.Server{
+		MapTiles:        mapTiles,
 		Version:         version,
 		CertFingerprint: fingerprint,
 		Tokens:          tokens,

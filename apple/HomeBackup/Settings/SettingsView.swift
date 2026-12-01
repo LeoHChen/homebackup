@@ -33,6 +33,9 @@ struct SettingsView: View {
                     if let err = backup.lastError { Text(err).foregroundStyle(.red).font(.footnote) }
                     Button("Back up now") { Task { await backup.runNow() } }
                         .disabled(backup.running || !backup.enabled)
+                    if backup.ledger.count > 0 {
+                        NavigationLink("Free up space on this iPhone") { FreeUpSpaceView() }
+                    }
                 }
                 Section("Server") {
                     LabeledContent("Address", value: model.serverURL?.absoluteString ?? "")

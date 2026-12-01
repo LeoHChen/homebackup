@@ -56,6 +56,21 @@ type Config struct {
 	Search *Search `json:"search,omitempty"`
 	// Sharing configures links to shared albums. Optional.
 	Sharing *Sharing `json:"sharing,omitempty"`
+	// Map configures the map of where pictures were taken. Optional.
+	Map *Map `json:"map,omitempty"`
+}
+
+// Map configures the map page. Without it the page draws country outlines
+// and town names that are built into the server, and nothing is asked of
+// any other computer.
+type Map struct {
+	// Tiles is the address template of a map tile server, such as
+	// "https://tile.openstreetmap.org/{z}/{x}/{y}.png". With it the map has
+	// streets and terrain, and the tile server sees which parts of the
+	// world the browser looks at.
+	Tiles string `json:"tiles,omitempty"`
+	// Attribution is the credit the tile server asks to be shown.
+	Attribution string `json:"attribution,omitempty"`
 }
 
 // Sharing configures shared albums: read-only links to a set of photos.
@@ -218,6 +233,13 @@ func (c Config) Validate() error {
 		}
 		if a := sh.Access; a != nil && (a.TeamDomain == "" || strings.Contains(a.TeamDomain, "/") || len(a.Audiences) == 0) {
 			errs = append(errs, errors.New("sharing.access needs teamDomain (like example.cloudflareaccess.com) and at least one audience"))
+		}
+	}
+	if m := c.Map; m != nil && m.Tiles != "" {
+		u, err := url.Parse(m.Tiles)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			!strings.Contains(m.Tiles, "{z}") || !strings.Contains(m.Tiles, "{x}") || !strings.Contains(m.Tiles, "{y}") {
+			errs = append(errs, errors.New("map.tiles must be an http(s) address with {z}, {x}, and {y} in it"))
 		}
 	}
 	seen := map[string]bool{}
