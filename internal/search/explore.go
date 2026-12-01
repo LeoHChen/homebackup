@@ -163,8 +163,8 @@ func canonicalTags(docs []doc) map[string]string {
 }
 
 // WithTag returns every item that has this tag (in singular or plural), or
-// (when kind is set) is of this kind. The order is stable but not
-// meaningful; callers sort by what they know about the files.
+// (when kind is set) is of this kind, one per stack. The order is stable
+// but not meaningful; callers sort by what they know about the files.
 func (ix *Index) WithTag(ctx context.Context, tag, kind string) ([]Hit, error) {
 	snap, err := ix.snapshot(ctx)
 	if err != nil {
@@ -193,9 +193,22 @@ func (ix *Index) WithTag(ctx context.Context, tag, kind string) ([]Hit, error) {
 				continue
 			}
 		}
-		hits = append(hits, Hit{SHA256: d.sha, Labels: d.labels})
+		hits = append(hits, hitOf(d, 0))
 	}
-	return hits, nil
+	// One per stack: its cover when the cover matches too, else the first.
+	at := map[string]int{}
+	out := hits[:0]
+	for _, h := range hits {
+		if h.Stack == nil {
+			out = append(out, h)
+		} else if i, ok := at[h.Stack.ID]; !ok {
+			at[h.Stack.ID] = len(out)
+			out = append(out, h)
+		} else if h.Stack.Cover {
+			out[i] = h
+		}
+	}
+	return out, nil
 }
 
 // TagCategories returns the category of every tag that has been sorted.

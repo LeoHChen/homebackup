@@ -205,6 +205,10 @@ The dashboard shows:
   rename, delete.
 - **Search:** the box at the top of the menu finds photos and videos by
   what is in them, once [search is set up](#search-photos-by-description).
+- **One tile per moment:** several similar shots taken within a minute
+  show as one picture with a **+2**; click it to see the others. In folders
+  the video half of a Live Photo and edit files are folded into their
+  photo. A switch above the grid shows every file again.
 - **Explore:** what is in your library at a glance: a word cloud of the
   most common tags, and groups such as People, Places, Food, and Animals
   with a cover picture for each tag. Click a word or a tile to see every
@@ -383,6 +387,10 @@ What to expect:
   cloud only.
 - **If the model server is off**, search still works on the words in the
   captions and tags.
+- **Similar shots are grouped.** Pictures taken at most a minute apart
+  that look alike or are described alike form a stack; lists show one of
+  them (the largest file) with a count. This uses each photo's capture
+  time, read from the file itself (JPEG, PNG, HEIC, DNG).
 - Descriptions belong to a file's content, so moving, renaming, or having
   a second copy of a picture does not describe it again. The index is
   `<root>/state/search.db`; delete it to start over, for example after
@@ -510,6 +518,10 @@ best match first, one item per distinct picture. `mode` is `semantic`, or
 reports whether search is set up, how many items are described, and the
 most common tags. `GET /api/v1/files/{id}/labels` returns one file's
 caption and tags (404 until it is described).
+
+Results and folder listings carry `"stack": {"id", "count"}` on a picture
+that stands for several similar ones; `GET /api/v1/stacks/{id}` returns
+all of them in the order they were taken.
 
 `GET /api/v1/search?tag=<tag>&limit=&offset=` (or `kind=screenshot|document`)
 lists every picture with exactly that tag, newest folder first, with

@@ -98,6 +98,9 @@ photo shows its real date.
 - **Google Takeout import** for the old Google Photos library: the
   importer exists; add dates, GPS, descriptions, and albums from the JSON
   sidecars into the index.
+  - [ ] TODO: export every Google Photos account with Takeout (one source
+    per account), import, and merge into the dated folders without
+    duplicating what is already there.
 - **"Safe to delete from phone" list:** what is verified on the server.
 
 Size: large (mostly app work). Done when a photo taken today is searchable

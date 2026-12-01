@@ -323,8 +323,39 @@ paths:
                         text: { type: string, description: "Legible text in the picture" }
                         score: { type: number, description: "Higher is better; comparable only within one response" }
                         copies: { type: integer, description: "How many files have this same content" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
         "400": { description: Missing q or invalid limit }
         "404": { description: Search is not set up }
+  /stacks/{id}:
+    get:
+      summary: The similar pictures of one stack
+      description: |
+        Pictures taken at most a minute apart that look or are described
+        alike form a stack. Search results and folder listings show one of
+        them with a stack field; this returns all, in the order they were
+        taken. Stack IDs change as pictures arrive: 404 means reload.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        file: { $ref: "#/components/schemas/File" }
+                        caption: { type: string }
+                        tags: { type: array, items: { type: string } }
+                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /search/explore:
     get:
       summary: What is in the library, for browsing
@@ -620,6 +651,14 @@ components:
         deletedAt: { type: string, format: date-time }
         media: { type: string, enum: [photo, video], description: "Set for files that have a thumbnail" }
         parentId: { type: string, description: "ID of the containing folder, if it has one (empty at the top level and under folders implied by file paths)" }
+        stack: { $ref: "#/components/schemas/Stack" }
+    Stack:
+      type: object
+      description: Set on a picture that is one of several similar ones taken moments apart.
+      properties:
+        id: { type: string }
+        count: { type: integer, description: "Pictures in the stack" }
+        cover: { type: boolean, description: "In folder listings and stack members: the picture to show for the stack" }
     Labels:
       type: object
       properties:

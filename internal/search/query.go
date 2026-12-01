@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -15,6 +16,11 @@ type Hit struct {
 	Labels
 	// Score is higher for better matches; it is only comparable within one search.
 	Score float64
+	// Stack is set when similar pictures were taken moments apart; a result
+	// list holds one picture per stack.
+	Stack *StackRef
+	// Taken is the capture time, zero if unknown.
+	Taken time.Time
 }
 
 // Result is the answer to one query.
@@ -119,7 +125,7 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (Result, erro
 			continue
 		}
 		best = max(best, score)
-		all = append(all, scored{Hit{SHA256: d.sha, Labels: d.labels, Score: score}, kw == 1})
+		all = append(all, scored{hitOf(d, score), kw == 1})
 	}
 	// By meaning, everything scores something: keep what is close to the
 	// best match, and whatever contains the query's own words.
@@ -143,11 +149,28 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (Result, erro
 		}
 		return hits[i].SHA256 < hits[j].SHA256
 	})
+	hits = oncePerStack(hits)
 	if limit > 0 && len(hits) > limit {
 		hits = hits[:limit]
 	}
 	res.Hits = hits
 	return res, nil
+}
+
+// oncePerStack keeps the first (best) hit of each stack.
+func oncePerStack(hits []Hit) []Hit {
+	seen := map[string]bool{}
+	out := hits[:0]
+	for _, h := range hits {
+		if h.Stack != nil {
+			if seen[h.Stack.ID] {
+				continue
+			}
+			seen[h.Stack.ID] = true
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 func dot(a, b []float32) float64 {

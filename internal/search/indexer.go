@@ -12,6 +12,7 @@ import (
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/engine"
+	"github.com/LeoHChen/homebackup/internal/meta"
 	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
@@ -81,8 +82,11 @@ func (ix *Indexer) Run(ctx context.Context) {
 // returns how many it described. It stops early with ErrUnavailable when
 // the model server cannot be reached; the next pass picks up from there.
 func (ix *Indexer) Pass(ctx context.Context) (int, error) {
-	todo, cursors, err := ix.scan(ctx)
+	todo, needMeta, cursors, err := ix.scan(ctx)
 	if err != nil {
+		return 0, err
+	}
+	if err := ix.readMeta(ctx, needMeta); err != nil {
 		return 0, err
 	}
 	if len(todo) == 0 {
@@ -149,7 +153,7 @@ func (ix *Indexer) commit(cursors map[string]int64) {
 
 // scan lists the files that still need a description, and the change-feed
 // position of each source once they have one.
-func (ix *Indexer) scan(ctx context.Context) ([]catalog.File, map[string]int64, error) {
+func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ map[string]int64, _ error) {
 	ix.mu.Lock()
 	cursors := map[string]int64{}
 	for k, v := range ix.cursors {
@@ -158,15 +162,14 @@ func (ix *Indexer) scan(ctx context.Context) ([]catalog.File, map[string]int64, 
 	ix.mu.Unlock()
 	infos, err := ix.Engine.Sources(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var todo []catalog.File
 	queued := map[string]bool{}
 	for _, si := range infos {
 		for {
 			chs, more, err := ix.Engine.Catalog.Changes(ctx, si.ID, cursors[si.ID], 500)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			for _, c := range chs {
 				cursors[si.ID] = c.Seq
@@ -176,14 +179,21 @@ func (ix *Indexer) scan(ctx context.Context) ([]catalog.File, map[string]int64, 
 					continue
 				}
 				if done, err := ix.Index.Done(ctx, f.SHA256); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				} else if done {
+					// Described by a version that did not read capture times yet.
+					if need, err := ix.Index.NeedsMeta(ctx, f.SHA256); err != nil {
+						return nil, nil, nil, err
+					} else if need {
+						queued[f.SHA256] = true
+						needMeta = append(needMeta, f)
+					}
 					continue
 				}
 				if kind == "video" {
 					// The video half of a Live Photo shows what its still shows.
 					if live, err := ix.livePhotoVideo(ctx, f); err != nil {
-						return nil, nil, err
+						return nil, nil, nil, err
 					} else if live {
 						continue
 					}
@@ -196,7 +206,52 @@ func (ix *Indexer) scan(ctx context.Context) ([]catalog.File, map[string]int64, 
 			}
 		}
 	}
-	return todo, cursors, nil
+	return todo, needMeta, cursors, nil
+}
+
+// fileMeta reads what stacks are built from: when the picture was taken,
+// and a fingerprint of how its thumbnail looks. What cannot be read stays
+// unset; that only keeps the picture out of stacks.
+func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string) Meta {
+	m := Meta{Bytes: f.Size}
+	if thumbs.Kind(f.Name()) != "photo" {
+		return m // a video is never one of several tries at a picture
+	}
+	if t, err := meta.CaptureTime(src); err == nil {
+		m.Taken = t
+	}
+	if tp, err := ix.Thumbs.Get(ctx, src, f.Name(), f.SHA256, thumbs.Small); err == nil {
+		if h, err := Fingerprint(tp); err == nil {
+			m.PHash, m.HasPHash = h, true
+		}
+	}
+	return m
+}
+
+// readMeta fills in capture times and fingerprints for items that were
+// described before those were kept. No model is involved.
+func (ix *Indexer) readMeta(ctx context.Context, files []catalog.File) error {
+	if len(files) == 0 {
+		return nil
+	}
+	ix.Log.Info("photo index: reading capture times", "files", len(files))
+	for i, f := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		src, err := ix.Engine.Store.DataPath(f.Source, f.Path)
+		if err != nil {
+			continue
+		}
+		if err := ix.Index.SetMeta(ctx, f.SHA256, ix.fileMeta(ctx, f, src)); err != nil {
+			return err
+		}
+		if (i+1)%2000 == 0 {
+			ix.Log.Info("photo index: reading capture times", "done", i+1, "of", len(files))
+		}
+	}
+	ix.Log.Info("photo index: capture times read", "files", len(files))
+	return nil
 }
 
 func (ix *Indexer) livePhotoVideo(ctx context.Context, f catalog.File) (bool, error) {
@@ -284,7 +339,7 @@ func (ix *Indexer) describe(ctx context.Context, f catalog.File) (bool, error) {
 	}
 	return true, ix.Index.Put(ctx, Entry{
 		SHA256: f.SHA256, Labels: labels, VisionModel: ix.LLM.VisionModel, EmbedModel: ix.LLM.EmbedModel,
-		Embedding: vecs[0], IndexedAt: time.Now(),
+		Embedding: vecs[0], IndexedAt: time.Now(), Meta: ix.fileMeta(ctx, f, src),
 	})
 }
 

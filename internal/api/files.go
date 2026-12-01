@@ -51,6 +51,9 @@ type FileJSON struct {
 	// ParentID is the ID of the containing folder, when that folder has
 	// one (empty at the top level and for folders implied by file paths).
 	ParentID string `json:"parentId,omitempty"`
+	// Stack is set in folder listings for a picture that is one of several
+	// similar ones taken moments apart (needs photo search).
+	Stack *StackJSON `json:"stack,omitempty"`
 }
 
 // parentIDs looks up parent folder IDs, caching them for one request.
@@ -174,6 +177,22 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		j.ParentID = parent
 		items = append(items, j)
+	}
+	if s.Search != nil {
+		var shas []string
+		for _, j := range items {
+			if j.Media == "photo" && j.SHA256 != "" {
+				shas = append(shas, j.SHA256)
+			}
+		}
+		// A folder shows fine without stacks, so a failure here is not one.
+		if stacks, err := s.Search.Service.Index.StackOf(r.Context(), shas); err == nil {
+			for i := range items {
+				if ref, ok := stacks[items[i].SHA256]; ok && !items[i].IsDir {
+					items[i].Stack = stackJSON(&ref)
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
