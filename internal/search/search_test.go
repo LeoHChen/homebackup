@@ -499,6 +499,25 @@ func TestPrintedTextCountsLessThanTheDescription(t *testing.T) {
 	if got := names(res); got != "park,map" && got != "map,park" {
 		t.Errorf("semantic results = %q, want the park and the map, not the sweatshirt", got)
 	}
+	// The sweatshirt's embedding does not carry the printed word, the map's does.
+	if strings.Contains(docText(Labels{Caption: "c", Text: "YOSEMITE", Kind: "photo"}), "YOSEMITE") ||
+		!strings.Contains(docText(Labels{Caption: "c", Text: "Yosemite Valley", Kind: "document"}), "Yosemite Valley") {
+		t.Error("docText: printed text belongs in the embedding of documents only")
+	}
+	// An embedding made by the older rule is recomputed, once, without the vision model.
+	if _, err := e.idx.db.Exec(`UPDATE media SET embed_ver = 1 WHERE sha256 IN ('shirt', 'park')`); err != nil {
+		t.Fatal(err)
+	}
+	before := e.fake.describes.Load()
+	if n, err := e.ix.Reembed(ctx); err != nil || n != 2 {
+		t.Fatalf("Reembed = %d, %v", n, err)
+	}
+	if n, _ := e.ix.Reembed(ctx); n != 0 || e.fake.describes.Load() != before {
+		t.Errorf("second Reembed = %d, describes %d -> %d", n, before, e.fake.describes.Load())
+	}
+	if got := names(mustSearch(t, e, "yosemite")); got != "park,map" && got != "map,park" {
+		t.Errorf("after re-embedding = %q", got)
+	}
 	// Without the model server the sweatshirt may show, but after the real matches.
 	e.fake.down.Store(true)
 	res, _ = e.svc.Search(ctx, "yosemite", 10)
@@ -630,4 +649,13 @@ func TestSkipPath(t *testing.T) {
 			t.Errorf("skipPath(%q) = %v, want %v", p, got, want)
 		}
 	}
+}
+
+func mustSearch(t *testing.T, e *env, q string) Result {
+	t.Helper()
+	res, err := e.svc.Search(context.Background(), q, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }

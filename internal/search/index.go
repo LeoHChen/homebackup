@@ -102,7 +102,7 @@ type snapshot struct {
 type snapshotKey struct {
 	count int64
 	last  int64
-	meta  int64 // changes when Meta is read for more rows
+	meta  int64 // changes when Meta is read or an embedding is refreshed
 	pairs int64 // changes with every verdict on a pair of pictures
 }
 
@@ -160,6 +160,7 @@ func migrateIndex(db *sql.DB) error {
 		{"bytes", "INTEGER NOT NULL DEFAULT 0"},     // file size
 		{"meta_done", "INTEGER NOT NULL DEFAULT 0"}, // the metaVersion this row's Meta was read with
 		{"look", "BLOB"},                            // how the picture looks, see Look
+		{"embed_ver", "INTEGER NOT NULL DEFAULT 0"}, // the embedVersion the embedding was made with
 	} {
 		if !have[col.name] {
 			if _, err := db.Exec(`ALTER TABLE media ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
@@ -167,7 +168,45 @@ func migrateIndex(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	// Version 2 stopped embedding the text found in photos. Items without
+	// such text have the embedding they would get now.
+	_, err = db.Exec(`UPDATE media SET embed_ver = ? WHERE embed_ver < ? AND (text = '' OR kind IN ('document', 'screenshot') OR error <> '')`,
+		embedVersion, embedVersion)
+	return err
+}
+
+// embedVersion is stored with each embedding and raised when the text that
+// is embedded for an item changes (see docText), so older embeddings are
+// recomputed.
+const embedVersion = 2
+
+// StaleEmbeddings returns up to limit described items whose embedding was
+// made by an older embedVersion.
+func (ix *Index) StaleEmbeddings(ctx context.Context, limit int) ([]Entry, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text FROM media
+		WHERE error = '' AND embed_ver < ? LIMIT ?`, embedVersion, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Entry
+	for rows.Next() {
+		var e Entry
+		var tags string
+		if err := rows.Scan(&e.SHA256, &e.Kind, &e.Caption, &tags, &e.Text); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tags), &e.Tags)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SetEmbedding replaces the embedding of an item.
+func (ix *Index) SetEmbedding(ctx context.Context, sha string, vec []float32, model string) error {
+	_, err := ix.db.ExecContext(ctx, `UPDATE media SET embedding = ?, embed_model = ?, embed_ver = ? WHERE sha256 = ?`,
+		encodeVec(vec), model, embedVersion, sha)
+	return err
 }
 
 // NeedsMeta reports whether sha is described but its capture time and
@@ -220,14 +259,15 @@ func (ix *Index) Put(ctx context.Context, e Entry) error {
 		tags = []byte("[]")
 	}
 	_, err := ix.db.ExecContext(ctx, `INSERT INTO media
-		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, taken, look, bytes, meta_done)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?)
+		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, taken, look, bytes, meta_done, embed_ver)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?)
 		ON CONFLICT (sha256) DO UPDATE SET kind = excluded.kind, caption = excluded.caption, tags = excluded.tags,
 			text = excluded.text, vision_model = excluded.vision_model, embed_model = excluded.embed_model,
 			embedding = excluded.embedding, indexed_at = excluded.indexed_at, error = '', attempts = 0,
-			taken = excluded.taken, look = excluded.look, bytes = excluded.bytes, meta_done = excluded.meta_done`,
+			taken = excluded.taken, look = excluded.look, bytes = excluded.bytes, meta_done = excluded.meta_done,
+			embed_ver = excluded.embed_ver`,
 		e.SHA256, e.Kind, e.Caption, string(tags), e.Text, e.VisionModel, e.EmbedModel, encodeVec(e.Embedding), e.IndexedAt.UnixNano(),
-		metaArgs(e.Meta), e.Look, e.Bytes, metaVersion)
+		metaArgs(e.Meta), e.Look, e.Bytes, metaVersion, embedVersion)
 	return err
 }
 
@@ -292,7 +332,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	var key snapshotKey
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(meta_done), 0),
+	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(meta_done), 0) + 1000 * COALESCE(SUM(embed_ver), 0),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs); err != nil {
 		return nil, err
 	}

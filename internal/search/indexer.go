@@ -71,6 +71,9 @@ func (ix *Indexer) Run(ctx context.Context) {
 				// The Explore page then shows fewer groups; search is unaffected.
 				ix.Log.Warn("photo index: cannot sort tags into categories, will retry", "err", err)
 			}
+			if _, err := ix.Reembed(ctx); err != nil && ctx.Err() == nil {
+				ix.Log.Warn("photo index: cannot refresh embeddings, will retry", "err", err)
+			}
 			if _, err := ix.JudgePairs(ctx); err != nil && ctx.Err() == nil {
 				// Those pictures stay unstacked until the model has seen them.
 				ix.Log.Warn("photo index: cannot compare similar pictures, will retry", "err", err)
@@ -349,6 +352,10 @@ func (ix *Indexer) describe(ctx context.Context, f catalog.File) (bool, error) {
 	})
 }
 
+// textIsContent reports whether the text in a picture of this kind is what
+// the picture is about.
+func textIsContent(kind string) bool { return kind == "document" || kind == "screenshot" }
+
 // docText is the text that represents an item for embedding.
 func docText(l Labels) string {
 	var b strings.Builder
@@ -356,7 +363,10 @@ func docText(l Labels) string {
 	if len(l.Tags) > 0 {
 		b.WriteString("\nTags: " + strings.Join(l.Tags, ", "))
 	}
-	if l.Text != "" {
+	// Text read off a document or a screenshot is what it is about. Text
+	// that happens to be in a photo (a sign, a shirt) is not, and would pull
+	// the photo towards searches for that word; it stays findable by keyword.
+	if l.Text != "" && textIsContent(l.Kind) {
 		b.WriteString("\nText in the image: " + truncate(l.Text, 500))
 	}
 	return b.String()
@@ -426,5 +436,35 @@ func (ix *Indexer) JudgePairs(ctx context.Context) (int, error) {
 				ix.Log.Info("photo index: comparing similar pictures", "done", done)
 			}
 		}
+	}
+}
+
+// Reembed recomputes the embedding of items whose embedded text was made by
+// an older rule (see embedVersion). Only the embedding model is used; the
+// descriptions stay as they are. It returns how many it recomputed.
+func (ix *Indexer) Reembed(ctx context.Context) (int, error) {
+	done := 0
+	for {
+		stale, err := ix.Index.StaleEmbeddings(ctx, 32)
+		if err != nil || len(stale) == 0 {
+			if done > 0 {
+				ix.Log.Info("photo index: embeddings refreshed", "items", done)
+			}
+			return done, err
+		}
+		texts := make([]string, len(stale))
+		for i, e := range stale {
+			texts[i] = docText(e.Labels)
+		}
+		vecs, err := ix.LLM.EmbedDocs(ctx, texts)
+		if err != nil {
+			return done, err
+		}
+		for i, e := range stale {
+			if err := ix.Index.SetEmbedding(ctx, e.SHA256, vecs[i], ix.LLM.EmbedModel); err != nil {
+				return done, err
+			}
+		}
+		done += len(stale)
 	}
 }

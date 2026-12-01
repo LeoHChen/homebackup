@@ -83,14 +83,14 @@ func wordMatch(d *doc, terms []string) (described, printed float64) {
 	if len(terms) == 0 {
 		return 0, 0
 	}
-	textIsContent := d.labels.Kind == "document" || d.labels.Kind == "screenshot"
+	inText := textIsContent(d.labels.Kind)
 	var nd, np int
 	for _, t := range terms {
 		switch {
 		case containsWord(d.lower, t):
 			nd++
 		case d.lowerText != "" && containsWord(d.lowerText, t):
-			if textIsContent {
+			if inText {
 				nd++
 			} else {
 				np++
