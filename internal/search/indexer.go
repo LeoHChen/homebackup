@@ -66,9 +66,18 @@ func (ix *Indexer) Run(ctx context.Context) {
 			}
 			ix.Log.Warn("photo index: pass stopped, will retry", "err", err)
 			wait = 5 * time.Minute
-		} else if _, err := ix.Categorize(ctx); err != nil && ctx.Err() == nil {
-			// The Explore page then shows fewer groups; search is unaffected.
-			ix.Log.Warn("photo index: cannot sort tags into categories, will retry", "err", err)
+		} else {
+			if _, err := ix.Categorize(ctx); err != nil && ctx.Err() == nil {
+				// The Explore page then shows fewer groups; search is unaffected.
+				ix.Log.Warn("photo index: cannot sort tags into categories, will retry", "err", err)
+			}
+			if _, err := ix.Reembed(ctx); err != nil && ctx.Err() == nil {
+				ix.Log.Warn("photo index: cannot refresh embeddings, will retry", "err", err)
+			}
+			if _, err := ix.JudgePairs(ctx); err != nil && ctx.Err() == nil {
+				// Those pictures stay unstacked until the model has seen them.
+				ix.Log.Warn("photo index: cannot compare similar pictures, will retry", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -210,7 +219,7 @@ func (ix *Indexer) scan(ctx context.Context) (todo, needMeta []catalog.File, _ m
 }
 
 // fileMeta reads what stacks are built from: when the picture was taken,
-// and a fingerprint of how its thumbnail looks. What cannot be read stays
+// and a description of how its thumbnail looks. What cannot be read stays
 // unset; that only keeps the picture out of stacks.
 func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string) Meta {
 	m := Meta{Bytes: f.Size}
@@ -221,8 +230,8 @@ func (ix *Indexer) fileMeta(ctx context.Context, f catalog.File, src string) Met
 		m.Taken = t
 	}
 	if tp, err := ix.Thumbs.Get(ctx, src, f.Name(), f.SHA256, thumbs.Small); err == nil {
-		if h, err := Fingerprint(tp); err == nil {
-			m.PHash, m.HasPHash = h, true
+		if l, err := Look(tp); err == nil {
+			m.Look = l
 		}
 	}
 	return m
@@ -343,6 +352,10 @@ func (ix *Indexer) describe(ctx context.Context, f catalog.File) (bool, error) {
 	})
 }
 
+// textIsContent reports whether the text in a picture of this kind is what
+// the picture is about.
+func textIsContent(kind string) bool { return kind == "document" || kind == "screenshot" }
+
 // docText is the text that represents an item for embedding.
 func docText(l Labels) string {
 	var b strings.Builder
@@ -350,8 +363,108 @@ func docText(l Labels) string {
 	if len(l.Tags) > 0 {
 		b.WriteString("\nTags: " + strings.Join(l.Tags, ", "))
 	}
-	if l.Text != "" {
+	// Text read off a document or a screenshot is what it is about. Text
+	// that happens to be in a photo (a sign, a shirt) is not, and would pull
+	// the photo towards searches for that word; it stays findable by keyword.
+	if l.Text != "" && textIsContent(l.Kind) {
 		b.WriteString("\nText in the image: " + truncate(l.Text, 500))
 	}
 	return b.String()
+}
+
+// JudgePairs shows the vision model every pair of neighbouring pictures
+// that might be retakes of one shot and has not been judged, and stores its
+// verdicts. Stacks are built from them. It returns how many pairs it judged.
+func (ix *Indexer) JudgePairs(ctx context.Context) (int, error) {
+	done := 0
+	for {
+		pairs, err := ix.Index.PairsToJudge(ctx, 500)
+		if err != nil || len(pairs) == 0 {
+			if done > 0 {
+				ix.Log.Info("photo index: compared similar pictures", "pairs", done)
+			}
+			return done, err
+		}
+		if done == 0 {
+			ix.Log.Info("photo index: comparing pictures taken moments apart")
+		}
+		shas := make([]string, 0, 2*len(pairs))
+		for _, p := range pairs {
+			shas = append(shas, p.A, p.B)
+		}
+		files, err := ix.Engine.Catalog.LiveFilesBySHA256(ctx, shas)
+		if err != nil {
+			return done, err
+		}
+		thumb := func(sha string) []byte {
+			fs := files[sha]
+			if len(fs) == 0 {
+				return nil
+			}
+			src, err := ix.Engine.Store.DataPath(fs[0].Source, fs[0].Path)
+			if err != nil {
+				return nil
+			}
+			tp, err := ix.Thumbs.Get(ctx, src, fs[0].Name(), sha, thumbs.Small)
+			if err != nil {
+				return nil
+			}
+			b, _ := os.ReadFile(tp)
+			return b
+		}
+		for _, p := range pairs {
+			if err := ctx.Err(); err != nil {
+				return done, err
+			}
+			a, b := thumb(p.A), thumb(p.B)
+			same := false
+			if a != nil && b != nil {
+				if same, err = ix.LLM.SameShot(ctx, a, b); err != nil {
+					if errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+						return done, err
+					}
+					// The model could not say: leave them apart rather than ask forever.
+					ix.Log.Warn("photo index: cannot compare two pictures", "err", err)
+					same = false
+				}
+			}
+			// A pair whose file is gone gets a "no" too, so it is not asked about again.
+			if err := ix.Index.SetPairVerdict(ctx, p, same, ix.LLM.VisionModel); err != nil {
+				return done, err
+			}
+			if done++; done%500 == 0 {
+				ix.Log.Info("photo index: comparing similar pictures", "done", done)
+			}
+		}
+	}
+}
+
+// Reembed recomputes the embedding of items whose embedded text was made by
+// an older rule (see embedVersion). Only the embedding model is used; the
+// descriptions stay as they are. It returns how many it recomputed.
+func (ix *Indexer) Reembed(ctx context.Context) (int, error) {
+	done := 0
+	for {
+		stale, err := ix.Index.StaleEmbeddings(ctx, 32)
+		if err != nil || len(stale) == 0 {
+			if done > 0 {
+				ix.Log.Info("photo index: embeddings refreshed", "items", done)
+			}
+			return done, err
+		}
+		texts := make([]string, len(stale))
+		for i, e := range stale {
+			texts[i] = docText(e.Labels)
+		}
+		vecs, err := ix.LLM.EmbedDocs(ctx, texts)
+		if err != nil {
+			return done, err
+		}
+		for i, e := range stale {
+			if err := ix.Index.SetEmbedding(ctx, e.SHA256, vecs[i], ix.LLM.EmbedModel); err != nil {
+				return done, err
+			}
+		}
+		done += len(stale)
+	}
 }

@@ -391,10 +391,19 @@ What to expect:
   cloud only.
 - **If the model server is off**, search still works on the words in the
   captions and tags.
-- **Similar shots are grouped.** Pictures taken at most a minute apart
-  that look alike or are described alike form a stack; lists show one of
-  them (the largest file) with a count. This uses each photo's capture
-  time, read from the file itself (JPEG, PNG, HEIC, DNG).
+- **Retakes are grouped.** Pictures taken at most a minute apart form a
+  stack when they are nearly the same frame, or when the vision model has
+  looked at both and confirmed they are retakes of one shot. Being
+  described alike is not enough: two people at the same booth stay two
+  tiles. Lists show one picture of a stack (the largest file) with a
+  count. The model works through candidate pairs in the background, so
+  stacks fill in over the first hours. Capture times are read from the
+  files themselves (JPEG, PNG, HEIC, DNG).
+- **How search ranks.** A query is matched by meaning against each
+  description, and words that literally appear in the caption or tags
+  count extra. Text printed in a photo (a sign, a shirt) counts for little
+  and is not part of the photo's meaning; in documents and screenshots it
+  counts in full.
 - Descriptions belong to a file's content, so moving, renaming, or having
   a second copy of a picture does not describe it again. The index is
   `<root>/state/search.db`; delete it to start over, for example after

@@ -298,6 +298,44 @@ func (c *Client) Translate(ctx context.Context, q string) (string, error) {
 	return out, nil
 }
 
+const sameShotPrompt = `These two photos were taken within a minute of each other. Are they retakes of the same shot: the same main subject in the same scene, differing only in pose, expression, exact framing, zoom, or orientation, so that a photo library would show just one of them? Answer no when the main subject, the people shown, or what the picture is about differs, even if the place is the same. Reply with JSON: {"same": true or false}.`
+
+// SameShot asks the vision model whether two JPEG pictures are retakes of
+// one shot.
+func (c *Client) SameShot(ctx context.Context, a, b []byte) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	picture := func(jpeg []byte) map[string]any {
+		return map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}}
+	}
+	schema := map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name": "verdict", "strict": true,
+			"schema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"same": map[string]any{"type": "boolean"}},
+				"required":   []string{"same"}, "additionalProperties": false,
+			},
+		},
+	}
+	content, err := c.chat(ctx, []chatMessage{{Role: "user", Content: []map[string]any{picture(a), picture(b), {"type": "text", "text": sameShotPrompt}}}}, 20, schema)
+	if err != nil {
+		return false, err
+	}
+	s := strings.TrimSpace(content)
+	if i, j := strings.Index(s, "{"), strings.LastIndex(s, "}"); i >= 0 && j > i {
+		s = s[i : j+1]
+	}
+	var out struct {
+		Same *bool `json:"same"`
+	}
+	if err := json.Unmarshal([]byte(s), &out); err != nil || out.Same == nil {
+		return false, fmt.Errorf("model reply is not the expected JSON: %s", snippet([]byte(content)))
+	}
+	return *out.Same, nil
+}
+
 const categorizePrompt = `These are tags from a personal photo library. Put each tag in exactly one category:
 - "people": people and how they appear (person, family, selfie, group, child, portrait, smiling)
 - "places": kinds of places and settings (city, street, restaurant, beach, museum, home, indoor, outdoor)

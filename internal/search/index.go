@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS tag_categories (
 	tag      TEXT PRIMARY KEY,
 	category TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pair_verdicts (
+	a     TEXT NOT NULL,
+	b     TEXT NOT NULL,
+	same  INTEGER NOT NULL,
+	model TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (a, b)
+);
 `
 
 // maxAttempts is how often a file that the model cannot describe is retried.
@@ -61,13 +68,16 @@ type Meta struct {
 	// Taken is the capture time as the camera's wall clock (see package
 	// meta); zero when the file does not say.
 	Taken time.Time
-	// PHash is a 64-bit fingerprint of how the picture looks; near-identical
-	// pictures differ in few bits. Valid when HasPHash.
-	PHash    uint64
-	HasPHash bool
+	// Look is a small description of how the picture looks (see Look), nil
+	// when it could not be made.
+	Look []byte
 	// Bytes is the file size.
 	Bytes int64
 }
+
+// metaVersion is stored with each item's Meta. Raising it makes the next
+// pass read the Meta of older items again.
+const metaVersion = 2
 
 // Index stores descriptions and embeddings.
 type Index struct {
@@ -92,16 +102,20 @@ type snapshot struct {
 type snapshotKey struct {
 	count int64
 	last  int64
-	meta  int64 // rows whose Meta has been read
+	meta  int64 // changes when Meta is read or an embedding is refreshed
+	pairs int64 // changes with every verdict on a pair of pictures
 }
 
 type doc struct {
-	sha    string
-	vec    []float32 // unit length; centered when the snapshot has a mean
-	model  string
-	lower  string // caption, tags, and text in lower case, for keyword matching
-	labels Labels
-	meta   Meta
+	sha   string
+	vec   []float32 // unit length; centered when the snapshot has a mean
+	model string
+	lower string // caption and tags in lower case, for keyword matching
+	// lowerText is the text read in the picture, in lower case. It is kept
+	// apart: a word on a sign or a shirt says less than the description.
+	lowerText string
+	labels    Labels
+	meta      Meta
 	// stack is the group of similar pictures this one is in, if any.
 	stack *StackRef
 }
@@ -142,9 +156,11 @@ func migrateIndex(db *sql.DB) error {
 	rows.Close()
 	for _, col := range []struct{ name, def string }{
 		{"taken", "INTEGER"},                        // capture time, Unix seconds of the camera's wall clock
-		{"phash", "INTEGER"},                        // visual fingerprint
+		{"phash", "INTEGER"},                        // no longer used
 		{"bytes", "INTEGER NOT NULL DEFAULT 0"},     // file size
-		{"meta_done", "INTEGER NOT NULL DEFAULT 0"}, // 1 once taken and phash have been looked for
+		{"meta_done", "INTEGER NOT NULL DEFAULT 0"}, // the metaVersion this row's Meta was read with
+		{"look", "BLOB"},                            // how the picture looks, see Look
+		{"embed_ver", "INTEGER NOT NULL DEFAULT 0"}, // the embedVersion the embedding was made with
 	} {
 		if !have[col.name] {
 			if _, err := db.Exec(`ALTER TABLE media ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
@@ -152,7 +168,45 @@ func migrateIndex(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	// Version 2 stopped embedding the text found in photos. Items without
+	// such text have the embedding they would get now.
+	_, err = db.Exec(`UPDATE media SET embed_ver = ? WHERE embed_ver < ? AND (text = '' OR kind IN ('document', 'screenshot') OR error <> '')`,
+		embedVersion, embedVersion)
+	return err
+}
+
+// embedVersion is stored with each embedding and raised when the text that
+// is embedded for an item changes (see docText), so older embeddings are
+// recomputed.
+const embedVersion = 2
+
+// StaleEmbeddings returns up to limit described items whose embedding was
+// made by an older embedVersion.
+func (ix *Index) StaleEmbeddings(ctx context.Context, limit int) ([]Entry, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text FROM media
+		WHERE error = '' AND embed_ver < ? LIMIT ?`, embedVersion, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Entry
+	for rows.Next() {
+		var e Entry
+		var tags string
+		if err := rows.Scan(&e.SHA256, &e.Kind, &e.Caption, &tags, &e.Text); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tags), &e.Tags)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SetEmbedding replaces the embedding of an item.
+func (ix *Index) SetEmbedding(ctx context.Context, sha string, vec []float32, model string) error {
+	_, err := ix.db.ExecContext(ctx, `UPDATE media SET embedding = ?, embed_model = ?, embed_ver = ? WHERE sha256 = ?`,
+		encodeVec(vec), model, embedVersion, sha)
+	return err
 }
 
 // NeedsMeta reports whether sha is described but its capture time and
@@ -163,24 +217,20 @@ func (ix *Index) NeedsMeta(ctx context.Context, sha string) (bool, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	return done == 0, err
+	return done < metaVersion, err
 }
 
-func metaArgs(m Meta) (taken, phash any) {
+func metaArgs(m Meta) (taken any) {
 	if !m.Taken.IsZero() {
 		taken = m.Taken.Unix()
 	}
-	if m.HasPHash {
-		phash = int64(m.PHash)
-	}
-	return taken, phash
+	return taken
 }
 
 // SetMeta stores the capture time and fingerprint of a described item.
 func (ix *Index) SetMeta(ctx context.Context, sha string, m Meta) error {
-	taken, phash := metaArgs(m)
-	_, err := ix.db.ExecContext(ctx, `UPDATE media SET taken = ?, phash = ?, bytes = ?, meta_done = 1 WHERE sha256 = ?`,
-		taken, phash, m.Bytes, sha)
+	_, err := ix.db.ExecContext(ctx, `UPDATE media SET taken = ?, look = ?, bytes = ?, meta_done = ? WHERE sha256 = ?`,
+		metaArgs(m), m.Look, m.Bytes, metaVersion, sha)
 	return err
 }
 
@@ -208,16 +258,16 @@ func (ix *Index) Put(ctx context.Context, e Entry) error {
 	if e.Tags == nil {
 		tags = []byte("[]")
 	}
-	taken, phash := metaArgs(e.Meta)
 	_, err := ix.db.ExecContext(ctx, `INSERT INTO media
-		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, taken, phash, bytes, meta_done)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, 1)
+		(sha256, kind, caption, tags, text, vision_model, embed_model, embedding, indexed_at, error, attempts, taken, look, bytes, meta_done, embed_ver)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?)
 		ON CONFLICT (sha256) DO UPDATE SET kind = excluded.kind, caption = excluded.caption, tags = excluded.tags,
 			text = excluded.text, vision_model = excluded.vision_model, embed_model = excluded.embed_model,
 			embedding = excluded.embedding, indexed_at = excluded.indexed_at, error = '', attempts = 0,
-			taken = excluded.taken, phash = excluded.phash, bytes = excluded.bytes, meta_done = 1`,
+			taken = excluded.taken, look = excluded.look, bytes = excluded.bytes, meta_done = excluded.meta_done,
+			embed_ver = excluded.embed_ver`,
 		e.SHA256, e.Kind, e.Caption, string(tags), e.Text, e.VisionModel, e.EmbedModel, encodeVec(e.Embedding), e.IndexedAt.UnixNano(),
-		taken, phash, e.Bytes)
+		metaArgs(e.Meta), e.Look, e.Bytes, metaVersion, embedVersion)
 	return err
 }
 
@@ -282,14 +332,14 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	var key snapshotKey
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(meta_done), 0) FROM media`).
-		Scan(&key.count, &key.last, &key.meta); err != nil {
+	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(meta_done), 0) + 1000 * COALESCE(SUM(embed_ver), 0),
+		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs); err != nil {
 		return nil, err
 	}
 	if key == ix.loaded && ix.snap != nil {
 		return ix.snap, nil
 	}
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding, taken, phash, bytes
+	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding, taken, look, bytes
 		FROM media WHERE error = ''`)
 	if err != nil {
 		return nil, err
@@ -300,19 +350,17 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 		var d doc
 		var tags string
 		var blob []byte
-		var taken, phash sql.NullInt64
-		if err := rows.Scan(&d.sha, &d.labels.Kind, &d.labels.Caption, &tags, &d.labels.Text, &d.model, &blob, &taken, &phash, &d.meta.Bytes); err != nil {
+		var taken sql.NullInt64
+		if err := rows.Scan(&d.sha, &d.labels.Kind, &d.labels.Caption, &tags, &d.labels.Text, &d.model, &blob, &taken, &d.meta.Look, &d.meta.Bytes); err != nil {
 			return nil, err
 		}
 		if taken.Valid {
 			d.meta.Taken = time.Unix(taken.Int64, 0).UTC()
 		}
-		if phash.Valid {
-			d.meta.PHash, d.meta.HasPHash = uint64(phash.Int64), true
-		}
 		_ = json.Unmarshal([]byte(tags), &d.labels.Tags)
 		d.vec = decodeVec(blob)
-		d.lower = strings.ToLower(d.labels.Caption + "\n" + strings.Join(d.labels.Tags, "\n") + "\n" + d.labels.Text)
+		d.lower = strings.ToLower(d.labels.Caption + "\n" + strings.Join(d.labels.Tags, "\n"))
+		d.lowerText = strings.ToLower(d.labels.Text)
 		docs = append(docs, d)
 	}
 	if err := rows.Err(); err != nil {
@@ -342,7 +390,11 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	for i := range docs {
 		snap.bySHA[docs[i].sha] = &docs[i]
 	}
-	snap.buildStacks()
+	verdicts, err := ix.pairVerdicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snap.buildStacks(verdicts)
 	ix.snap, ix.loaded = snap, key
 	return snap, nil
 }

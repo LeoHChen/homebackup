@@ -35,6 +35,7 @@ import (
 type fakeModels struct {
 	t            *testing.T
 	describes    atomic.Int64
+	compares     atomic.Int64
 	rejectEffort bool
 	down         atomic.Bool
 	sawEffort    atomic.Int64
@@ -82,7 +83,25 @@ func (f *fakeModels) handler() http.Handler {
 				URL string `json:"url"`
 			} `json:"image_url"`
 		}
-		if json.Unmarshal(req.Messages[0].Content, &parts) == nil && len(parts) > 0 {
+		if json.Unmarshal(req.Messages[0].Content, &parts) == nil && len(parts) == 3 && parts[1].Type == "image_url" {
+			// Two pictures: are they one shot? "Yes" when they have the same colour.
+			f.compares.Add(1)
+			var cols [2]color.Color
+			for i := range cols {
+				raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(parts[i].ImageURL.URL, "data:image/jpeg;base64,"))
+				img, _, err := image.Decode(bytes.NewReader(raw))
+				if err != nil {
+					f.t.Errorf("picture %d does not decode: %v", i, err)
+					http.Error(w, "bad image", http.StatusBadRequest)
+					return
+				}
+				cols[i] = img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2)
+			}
+			r0, g0, b0, _ := cols[0].RGBA()
+			r1, g1, b1, _ := cols[1].RGBA()
+			near := func(a, b uint32) bool { return a > b-0x1000 && a < b+0x1000 }
+			reply = fmt.Sprintf(`{"same": %v}`, near(r0, r1) && near(g0, g1) && near(b0, b1))
+		} else if json.Unmarshal(req.Messages[0].Content, &parts) == nil && len(parts) > 0 {
 			f.describes.Add(1)
 			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(parts[0].ImageURL.URL, "data:image/jpeg;base64,"))
 			if err != nil {
@@ -392,6 +411,121 @@ func TestOverviewAndCategories(t *testing.T) {
 	}
 }
 
+// The indexer shows the model pairs that might be one shot, once.
+func TestJudgePairs(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.put(t, "IMG_1.png", pngOf(red, 0))
+	e.put(t, "IMG_2.png", pngOf(red, 1))   // another red picture: the same shot, says the fake model
+	e.put(t, "IMG_3.png", pngOf(green, 0)) // a different one
+	if n, err := e.ix.Pass(ctx); err != nil || n != 3 {
+		t.Fatalf("Pass = %d, %v", n, err)
+	}
+	// These test pictures carry no capture time; give them one, seconds apart,
+	// with looks alike enough to be worth asking about.
+	t0 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	shas := map[string]string{}
+	for _, name := range []string{"IMG_1.png", "IMG_2.png", "IMG_3.png"} {
+		f, err := e.eng.Catalog.LiveFileByPath(ctx, "iphone", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shas[name] = f.SHA256
+	}
+	for i, name := range []string{"IMG_1.png", "IMG_2.png", "IMG_3.png"} {
+		if err := e.idx.SetMeta(ctx, shas[name], Meta{Taken: t0.Add(time.Duration(5*i) * time.Second), Look: lookOf(0.5 * float64(i)), Bytes: int64(10 + i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := e.ix.JudgePairs(ctx)
+	if err != nil || n != 2 || e.fake.compares.Load() != 2 {
+		t.Fatalf("JudgePairs = %d, %v (%d comparisons)", n, err, e.fake.compares.Load())
+	}
+	st, _ := e.idx.StackOf(ctx, []string{shas["IMG_1.png"], shas["IMG_2.png"], shas["IMG_3.png"]})
+	if len(st) != 2 || st[shas["IMG_1.png"]].Count != 2 || !st[shas["IMG_2.png"]].Cover {
+		t.Fatalf("stacks = %+v", st)
+	}
+	// Nothing left to ask.
+	if n, err := e.ix.JudgePairs(ctx); err != nil || n != 0 || e.fake.compares.Load() != 2 {
+		t.Errorf("second JudgePairs = %d, %v (%d comparisons)", n, err, e.fake.compares.Load())
+	}
+	// While the model server is away the question waits; nothing is recorded as "different".
+	e.put(t, "IMG_4.png", pngOf(red, 2))
+	if n, err := e.ix.Pass(ctx); err != nil || n != 1 {
+		t.Fatalf("Pass = %d, %v", n, err)
+	}
+	f4, _ := e.eng.Catalog.LiveFileByPath(ctx, "iphone", "IMG_4.png")
+	_ = e.idx.SetMeta(ctx, f4.SHA256, Meta{Taken: t0.Add(2 * time.Second), Look: lookOf(-0.7), Bytes: 5})
+	e.fake.down.Store(true)
+	if n, err := e.ix.JudgePairs(ctx); !errors.Is(err, ErrUnavailable) || n != 0 {
+		t.Fatalf("JudgePairs while down = %d, %v", n, err)
+	}
+	e.fake.down.Store(false)
+	if n, err := e.ix.JudgePairs(ctx); err != nil || n == 0 {
+		t.Fatalf("JudgePairs after recovery = %d, %v", n, err)
+	}
+}
+
+// A word printed in a photo counts for little; in a document it is the content.
+func TestPrintedTextCountsLessThanTheDescription(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	put := func(sha, kind, caption, text string, tags ...string) {
+		t.Helper()
+		l := Labels{Caption: caption, Tags: tags, Text: text, Kind: kind}
+		vecs, err := e.svc.LLM.EmbedDocs(ctx, []string{docText(l)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.idx.Put(ctx, Entry{SHA256: sha, Labels: l, EmbedModel: e.svc.LLM.EmbedModel, Embedding: vecs[0], IndexedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("park", "photo", "A view of Half Dome in Yosemite National Park.", "", "yosemite", "granite")
+	put("shirt", "photo", "Four young women assemble a metal frame in a kitchen.", "YOSEMITE", "kitchen", "friends")
+	put("map", "document", "A printed trail map with shuttle stops.", "Yosemite Valley shuttle system", "map")
+	put("cat", "photo", "A cat sleeps on a sofa.", "", "cat")
+	names := func(res Result) string {
+		var out []string
+		for _, h := range res.Hits {
+			out = append(out, h.SHA256)
+		}
+		return strings.Join(out, ",")
+	}
+	res, err := e.svc.Search(ctx, "yosemite", 10)
+	if err != nil || res.Mode != "semantic" {
+		t.Fatal(res, err)
+	}
+	if got := names(res); got != "park,map" && got != "map,park" {
+		t.Errorf("semantic results = %q, want the park and the map, not the sweatshirt", got)
+	}
+	// The sweatshirt's embedding does not carry the printed word, the map's does.
+	if strings.Contains(docText(Labels{Caption: "c", Text: "YOSEMITE", Kind: "photo"}), "YOSEMITE") ||
+		!strings.Contains(docText(Labels{Caption: "c", Text: "Yosemite Valley", Kind: "document"}), "Yosemite Valley") {
+		t.Error("docText: printed text belongs in the embedding of documents only")
+	}
+	// An embedding made by the older rule is recomputed, once, without the vision model.
+	if _, err := e.idx.db.Exec(`UPDATE media SET embed_ver = 1 WHERE sha256 IN ('shirt', 'park')`); err != nil {
+		t.Fatal(err)
+	}
+	before := e.fake.describes.Load()
+	if n, err := e.ix.Reembed(ctx); err != nil || n != 2 {
+		t.Fatalf("Reembed = %d, %v", n, err)
+	}
+	if n, _ := e.ix.Reembed(ctx); n != 0 || e.fake.describes.Load() != before {
+		t.Errorf("second Reembed = %d, describes %d -> %d", n, before, e.fake.describes.Load())
+	}
+	if got := names(mustSearch(t, e, "yosemite")); got != "park,map" && got != "map,park" {
+		t.Errorf("after re-embedding = %q", got)
+	}
+	// Without the model server the sweatshirt may show, but after the real matches.
+	e.fake.down.Store(true)
+	res, _ = e.svc.Search(ctx, "yosemite", 10)
+	if got := names(res); res.Mode != "keyword" || !strings.HasSuffix(got, ",shirt") || len(res.Hits) != 3 {
+		t.Errorf("keyword results = %q (%s)", got, res.Mode)
+	}
+}
+
 func TestKeywordFallbackWhenModelsAreDown(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -515,4 +649,13 @@ func TestSkipPath(t *testing.T) {
 			t.Errorf("skipPath(%q) = %v, want %v", p, got, want)
 		}
 	}
+}
+
+func mustSearch(t *testing.T, e *env, q string) Result {
+	t.Helper()
+	res, err := e.svc.Search(context.Background(), q, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }

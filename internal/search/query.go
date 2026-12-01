@@ -45,22 +45,60 @@ type Service struct {
 	Log *slog.Logger
 }
 
-// Ranking: the cosine between the query and a description decides the
-// order, and query words that literally appear add a little, so an exact
-// match ("receipt") is not outranked by a merely related picture. By
-// meaning everything scores something, so results far below the best one
-// are dropped instead of being shown as if they matched.
+// Ranking. The cosine between the query and a description decides the
+// order. Query words that literally appear add to it, so an exact match
+// ("receipt") is not outranked by a merely related picture.
+//
+// Where a word appears matters. In the caption or the tags it says what the
+// picture shows. In the text read off the picture it only says the word is
+// printed somewhere in it: a park's name on a sweatshirt does not make a
+// photo of that park. So printed text counts in full only for documents and
+// screenshots, where the text is the content, and for photos it adds little.
+//
+// By meaning everything scores something, so results far below the best one
+// are dropped instead of being shown as if they matched, and more strictly
+// when the library has pictures that are described with the query's own
+// words: then those are what the search is about.
 const (
 	keywordBonus = 0.10
+	// printedBonus is the bonus for words found only in a photo's printed text.
+	printedBonus = 0.02
 	// With centered embeddings (see Index.snapshot) unrelated items score
 	// about 0, the best item for a query nothing matches about 0.25, and
 	// real matches 0.4 and up.
 	centeredFloor = 0.30
 	centeredRatio = 0.55
+	// exactRatio replaces centeredRatio when some description contains
+	// every query word.
+	exactRatio = 0.70
 	// Without centering (a small collection) scores are bunched together;
 	// keep what is close to the best.
 	rawWindow = 0.10
 )
+
+// wordMatch says how much of the query's words an item contains: described
+// counts words in the caption and tags, printed those found only in the
+// text read off the picture. Both are fractions of the number of terms.
+func wordMatch(d *doc, terms []string) (described, printed float64) {
+	if len(terms) == 0 {
+		return 0, 0
+	}
+	inText := textIsContent(d.labels.Kind)
+	var nd, np int
+	for _, t := range terms {
+		switch {
+		case containsWord(d.lower, t):
+			nd++
+		case d.lowerText != "" && containsWord(d.lowerText, t):
+			if inText {
+				nd++
+			} else {
+				np++
+			}
+		}
+	}
+	return float64(nd) / float64(len(terms)), float64(np) / float64(len(terms))
+}
 
 // Search returns up to limit results for q, best first.
 func (s *Service) Search(ctx context.Context, q string, limit int) (Result, error) {
@@ -110,28 +148,34 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (Result, erro
 	}
 	all := make([]scored, 0, 256)
 	best := 0.0
+	anyExact := false
 	for i := range docs {
 		d := &docs[i]
-		kw := keywordScore(d.lower, terms)
+		described, printed := wordMatch(d, terms)
+		bonus := keywordBonus*described + printedBonus*printed
 		var score float64
 		switch {
 		case qv != nil && len(d.vec) == len(qv) && d.model == s.LLM.EmbedModel:
-			score = dot(qv, d.vec) + keywordBonus*kw
-		case kw > 0:
+			score = dot(qv, d.vec) + bonus
+		case described+printed > 0:
 			// No comparable embedding (keyword mode, or described with
 			// another model): rank by words alone, below semantic matches.
-			score = centeredFloor * kw
+			score = centeredFloor * (described + printed*printedBonus/keywordBonus)
 		default:
 			continue
 		}
 		best = max(best, score)
-		all = append(all, scored{hitOf(d, score), kw == 1})
+		exact := described == 1
+		anyExact = anyExact || exact
+		all = append(all, scored{hitOf(d, score), exact})
 	}
 	// By meaning, everything scores something: keep what is close to the
 	// best match, and whatever contains the query's own words.
 	cut := 0.0
 	switch {
 	case qv == nil:
+	case snap.mean != nil && anyExact:
+		cut = max(centeredFloor, exactRatio*best)
 	case snap.mean != nil:
 		cut = max(centeredFloor, centeredRatio*best)
 	default:
@@ -204,20 +248,6 @@ func keywords(q string) []string {
 		out = append(out, w)
 	}
 	return out
-}
-
-// keywordScore is the fraction of terms found in the lower-case text.
-func keywordScore(lower string, terms []string) float64 {
-	if len(terms) == 0 {
-		return 0
-	}
-	n := 0
-	for _, t := range terms {
-		if containsWord(lower, t) {
-			n++
-		}
-	}
-	return float64(n) / float64(len(terms))
 }
 
 // containsWord reports whether text has w as a whole word, also accepting a

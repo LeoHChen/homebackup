@@ -330,6 +330,12 @@ func runIndex(ctx context.Context, ix *search.Indexer, log *slog.Logger) error {
 			if _, err := ix.Categorize(ctx); err != nil && ctx.Err() == nil {
 				log.Warn("cannot sort tags into categories; the server retries when it runs", "err", err)
 			}
+			if _, err := ix.Reembed(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("cannot refresh embeddings; the server retries when it runs", "err", err)
+			}
+			if _, err := ix.JudgePairs(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("cannot compare similar pictures; the server retries when it runs", "err", err)
+			}
 			log.Info("photo index is up to date")
 			return nil
 		}
