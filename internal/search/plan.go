@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/LeoHChen/homebackup/internal/places"
 )
 
 // A Plan is what a search request is taken to mean: what the pictures
-// show, when they were taken, what kind they are, and in what order to list
-// them. The model writes it from the request (Client.Understand); when the
+// show, when and where they were taken, what kind they are, and in what
+// order to list them. The model writes it from the request (Client.Understand); when the
 // model is away, or the request is a word or two, simple rules do
 // (quickPlan).
 type Plan struct {
@@ -31,6 +33,9 @@ type Plan struct {
 	// Camera is the camera the pictures were taken with, as the library
 	// names it, or "".
 	Camera string
+	// Area is where the pictures were taken, when the request names a
+	// place the library has pictures from; else nil.
+	Area *Area
 	// Sort is "newest", "oldest", or "" for best match first.
 	Sort string
 	// Ask is a question back to the user when the request cannot be answered
@@ -49,7 +54,7 @@ type Plan struct {
 // Filtered reports whether the plan limits the pictures by anything other
 // than what they show.
 func (p Plan) Filtered() bool {
-	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != ""
+	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != "" || p.Area != nil
 }
 
 // When describes the plan's time limits for display, or "".
@@ -236,10 +241,18 @@ func yearOf(w string, now time.Time) (int, bool) {
 	return y, err == nil && y >= 1990 && y <= now.Year()
 }
 
+// An atlas finds the part of the world a name stands for, or nil (see
+// Library.area).
+type atlas func(name string, plain bool) *Area
+
+// placeWords are the words that say a place follows.
+var placeWords = map[string]bool{"in": true, "at": true, "from": true, "near": true, "around": true}
+
 // quickPlan reads a request with simple rules: the words that name a time,
-// a kind of picture, a camera, or an order are taken out, and the rest is
-// what to look for. now is the current wall-clock time.
-func quickPlan(q string, now time.Time, cams []camera) Plan {
+// a kind of picture, a camera, a place, or an order are taken out, and the
+// rest is what to look for. now is the current wall-clock time; where may
+// be nil.
+func quickPlan(q string, now time.Time, cams []camera, where atlas) Plan {
 	var p Plan
 	words := wordsOf(q)
 	used := make([]bool, len(words))
@@ -405,10 +418,43 @@ func quickPlan(q string, now time.Time, cams []camera) Plan {
 			}
 		}
 	}
+	if where != nil {
+		// "in new york", "from japan": up to three words after a word that
+		// announces a place.
+	announced:
+		for i, w := range words {
+			if used[i] || !placeWords[w] {
+				continue
+			}
+			for n := 3; n >= 1; n-- {
+				if i+n >= len(words) {
+					continue
+				}
+				free := true
+				for k := i + 1; k <= i+n; k++ {
+					free = free && !used[k]
+				}
+				if !free {
+					continue
+				}
+				if a := where(strings.Join(words[i+1:i+1+n], " "), false); a != nil {
+					p.Area = a
+					take(i, n+1)
+					break announced
+				}
+			}
+		}
+	}
 	var rest []string
 	for i, w := range words {
 		if !used[i] {
 			rest = append(rest, w)
+		}
+	}
+	if where != nil && p.Area == nil && len(rest) > 0 && len(rest) <= 3 {
+		// The request, or what is left of it, is the name of a place: "kyoto".
+		if a := where(strings.Join(rest, " "), true); a != nil {
+			p.Area, rest = a, nil
 		}
 	}
 	if text := strings.Join(rest, " "); len(keywords(text)) > 0 {
@@ -425,23 +471,27 @@ func quickPlan(q string, now time.Time, cams []camera) Plan {
 const understandPrompt = `You turn a request for pictures from someone's personal photo library into a search plan. Reply with JSON only.
 
 Today is %s. The library holds photos and videos taken from %s. Seasons: spring is March to May, summer June to August, fall September to November, winter December to February.
-Each picture has a caption written by a vision model, such as "A child in a red jacket sleds down a snowy hill", and tags. The library does not know people's names, and it knows a place only when the picture shows it.
+Each picture has a caption written by a vision model, such as "A child in a red jacket sleds down a snowy hill", and tags. The library does not know people's names. Most pictures record the town, region, and country they were taken in.
 Common tags: %s
 Cameras: %s
+Most pictures were taken in: %s
 
 Fields:
-- "queries": up to 3 short English descriptions of what the wanted pictures show, each worded as a caption would be. Keep the request's own key words (a place, a shop, an object). Leave out dates, camera names, and filler such as "photos of". Add a second or third only when the request can look different ways (a synonym, a more concrete scene). Use an empty list only when the request says nothing about what the pictures show.
+- "queries": up to 3 short English descriptions of what the wanted pictures show, each worded as a caption would be. Keep the request's own key words (a shop, a landmark, an object). Leave out dates, camera names, towns and countries, and filler such as "photos of". Add a second or third only when the request can look different ways (a synonym, a more concrete scene). Use an empty list when the request says only when, where, or with what the pictures were taken ("photos from Japan", "pictures taken in Lisbon last year"): do not make up what they might show.
 - "from", "to": the first and last day (YYYY-MM-DD) the pictures were taken, only when the request states a time ("last summer", "in 2023", "two years ago", "since March"). Do not guess a time from the subject. Otherwise "".
 - "media": "video", "screenshot", or "document" (receipts, letters, scans) only when the request asks for that kind. Otherwise "any".
 - "camera": one of the cameras above when the request names it, else "". Do not repeat the camera in "queries".
+- "place": the town, state, province, or country the pictures were taken in, in English ("Kyoto", "California", "Japan"), when the request names one; else "". A park, a shop, a building, or "home" is not a place of this kind: keep it in "queries". Do not repeat the place in "queries".
 - "sort": "newest" for latest or most recent, "oldest" for first or earliest, else "relevance".
 - "ask": a short question (one sentence), only when you cannot search well without an answer: the request depends on something the library cannot know (who a named person is, a private event) or could mean very different things. Otherwise "". Still fill in "queries" with your best guess.
 - "options": when "ask" is set, 2 or 3 complete rewritten requests the user might mean, worded as they would type them. Otherwise an empty list.
 
 Examples:
-"receipts from costco in 2025" -> {"queries":["Costco receipt"],"from":"2025-01-01","to":"2025-12-31","media":"document","camera":"","sort":"relevance","ask":"","options":[]}
-"my latest videos" -> {"queries":[],"from":"","to":"","media":"video","camera":"","sort":"newest","ask":"","options":[]}
-"sunset at the beach" -> {"queries":["sunset over the ocean at a beach"],"from":"","to":"","media":"any","camera":"","sort":"relevance","ask":"","options":[]}`
+"receipts from costco in 2025" -> {"queries":["Costco receipt"],"from":"2025-01-01","to":"2025-12-31","media":"document","camera":"","place":"","sort":"relevance","ask":"","options":[]}
+"my latest videos" -> {"queries":[],"from":"","to":"","media":"video","camera":"","place":"","sort":"newest","ask":"","options":[]}
+"sunset at the beach" -> {"queries":["sunset over the ocean at a beach"],"from":"","to":"","media":"any","camera":"","place":"","sort":"relevance","ask":"","options":[]}
+"what we ate in tokyo" -> {"queries":["a meal on a restaurant table","street food"],"from":"","to":"","media":"any","camera":"","place":"Tokyo","sort":"relevance","ask":"","options":[]}
+"pictures from our trip to spain" -> {"queries":[],"from":"","to":"","media":"any","camera":"","place":"Spain","sort":"relevance","ask":"","options":[]}`
 
 var planSchema = map[string]any{
 	"type": "json_schema",
@@ -455,11 +505,12 @@ var planSchema = map[string]any{
 				"to":      map[string]any{"type": "string"},
 				"media":   map[string]any{"type": "string", "enum": []string{"any", "video", "screenshot", "document"}},
 				"camera":  map[string]any{"type": "string"},
+				"place":   map[string]any{"type": "string"},
 				"sort":    map[string]any{"type": "string", "enum": []string{"relevance", "newest", "oldest"}},
 				"ask":     map[string]any{"type": "string"},
 				"options": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 3},
 			},
-			"required":             []string{"queries", "from", "to", "media", "camera", "sort", "ask", "options"},
+			"required":             []string{"queries", "from", "to", "media", "camera", "place", "sort", "ask", "options"},
 			"additionalProperties": false,
 		},
 	},
@@ -468,11 +519,15 @@ var planSchema = map[string]any{
 // LibraryFacts is what the model is told about the library before it reads
 // a request.
 type LibraryFacts struct {
-	Now          time.Time
-	First, Last  time.Time // the oldest and newest capture times
-	Tags         []string
-	Cameras      []string
+	Now         time.Time
+	First, Last time.Time // the oldest and newest capture times
+	Tags        []string
+	Cameras     []string
+	// Places are where most pictures were taken.
+	Places       []string
 	cameraTokens []camera
+	// where finds the place a name stands for; nil when places are not known.
+	where atlas
 }
 
 // Understand asks the model what a request means. The request may be in
@@ -490,7 +545,7 @@ func (c *Client) Understand(ctx context.Context, q string, facts LibraryFacts) (
 		}
 		return strings.Join(xs, ", ")
 	}
-	sys := fmt.Sprintf(understandPrompt, facts.Now.Format("Monday, 2006-01-02"), span, list(facts.Tags), list(facts.Cameras))
+	sys := fmt.Sprintf(understandPrompt, facts.Now.Format("Monday, 2006-01-02"), span, list(facts.Tags), list(facts.Cameras), list(facts.Places))
 	content, err := c.chat(ctx, []chatMessage{{Role: "system", Content: sys}, {Role: "user", Content: q}}, 400, planSchema)
 	if err != nil {
 		return Plan{}, err
@@ -505,13 +560,50 @@ var planFiller = map[string]bool{
 	"taken": true, "shot": true, "captured": true, "camera": true, "video": true, "videos": true, "by": true, "using": true, "ever": true,
 }
 
+// withoutPlace takes the name of the place a search is limited to out of
+// its queries ("beach in Hawaii" is "beach" once the pictures are from
+// Hawaii), and drops a query that says nothing else.
+func withoutPlace(queries []string, a *Area, camera string) []string {
+	var out []string
+	for _, q := range queries {
+		fields := strings.Fields(q)
+		folded := make([]string, len(fields))
+		for i, f := range fields {
+			folded[i] = places.Fold(f)
+		}
+		for i := 0; len(a.words) > 0 && i+len(a.words) <= len(fields); i++ {
+			same := true
+			for j, w := range a.words {
+				same = same && folded[i+j] == w
+			}
+			if !same {
+				continue
+			}
+			from := i
+			if from > 0 && (placeWords[folded[from-1]] || folded[from-1] == "of") {
+				from--
+			}
+			fields = append(fields[:from:from], fields[i+len(a.words):]...)
+			folded = append(folded[:from:from], folded[i+len(a.words):]...)
+			i = from - 1
+		}
+		q = strings.Trim(strings.Join(fields, " "), " ,")
+		if q != "" && !saysNothing(q, camera) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // saysNothing reports whether a query of the model's says nothing about
-// what a picture shows: only the camera's name and words such as "first
-// photos taken with".
-func saysNothing(q, camera string) bool {
+// what a picture shows: only the camera's or the place's name and words
+// such as "first photos taken with".
+func saysNothing(q string, names ...string) bool {
 	cam := map[string]bool{}
-	for _, w := range wordsOf(camera) {
-		cam[w] = true
+	for _, n := range names {
+		for _, w := range wordsOf(n) {
+			cam[w] = true
+		}
 	}
 	for _, w := range keywords(q) {
 		if !cam[w] && !planFiller[w] {
@@ -532,6 +624,7 @@ func parsePlan(content string, facts LibraryFacts) (Plan, error) {
 		To      string   `json:"to"`
 		Media   string   `json:"media"`
 		Camera  string   `json:"camera"`
+		Place   string   `json:"place"`
 		Sort    string   `json:"sort"`
 		Ask     string   `json:"ask"`
 		Options []string `json:"options"`
@@ -548,12 +641,37 @@ func parsePlan(content string, facts LibraryFacts) (Plan, error) {
 			}
 		}
 	}
+	// A place counts when the library has pictures from there; any other
+	// is a word to look for, like the rest of the request.
+	place := strings.TrimSpace(raw.Place)
+	if first, _, found := strings.Cut(place, ","); found && strings.TrimSpace(first) != "" {
+		place = strings.TrimSpace(first) // "Yosemite Valley, California"
+	}
+	if place != "" && facts.where != nil {
+		p.Area = facts.where(place, false)
+	}
 	for _, q := range raw.Queries {
 		q = strings.TrimSpace(q)
 		if q == "" || len(p.Queries) == 3 || saysNothing(q, raw.Camera) {
 			continue
 		}
 		p.Queries = append(p.Queries, truncate(q, 200))
+	}
+	if p.Area != nil {
+		p.Queries = withoutPlace(p.Queries, p.Area, raw.Camera)
+	}
+	if place != "" && p.Area == nil {
+		told := false
+		for _, q := range p.Queries {
+			told = told || strings.Contains(strings.ToLower(q), strings.ToLower(place))
+		}
+		switch {
+		case told:
+		case len(p.Queries) == 0:
+			p.Queries = []string{truncate(place, 200)}
+		default:
+			p.Queries[0] = truncate(p.Queries[0]+" in "+place, 200)
+		}
 	}
 	if t, err := time.Parse("2006-01-02", strings.TrimSpace(raw.From)); err == nil {
 		p.From = t

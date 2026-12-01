@@ -3,7 +3,6 @@ package api
 import (
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/search"
-	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
 // wallTime is how capture times travel: the wall clock where the picture
@@ -44,6 +42,7 @@ func (s *Server) timelineRoutes(mux *http.ServeMux) {
 	h("GET /api/v1/timeline/{month}", s.timelineMonth)
 	h("GET /api/v1/files/{id}/info", s.fileInfo)
 	h("POST /api/v1/session", s.mediaSession)
+	s.placeRoutes(mux)
 }
 
 func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Library, bool) {
@@ -89,20 +88,7 @@ func (s *Server) timelineMonth(w http.ResponseWriter, r *http.Request) {
 	tiles := lib.Month(month)
 	items := make([]TimelineItemJSON, 0, len(tiles))
 	for _, it := range tiles {
-		j := TimelineItemJSON{
-			ID: strconv.FormatInt(it.File.ID, 10), Taken: it.Taken.Format(wallTime),
-			Video: thumbs.Kind(it.File.Name()) == "video", Live: it.Live != nil, Stack: stackJSON(it.Stack),
-		}
-		if j.Stack != nil {
-			j.Stack.Cover = false
-		}
-		if it.Meta != nil {
-			j.Duration = float64(it.Meta.Duration.Milliseconds()) / 1000
-			if ph := search.Placeholder(it.Meta.Look); ph != nil {
-				j.Placeholder = base64.StdEncoding.EncodeToString(ph)
-			}
-		}
-		items = append(items, j)
+		items = append(items, timelineItem(it))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"month": month, "items": items})
 }
@@ -121,11 +107,22 @@ type FileInfoJSON struct {
 	Width    int     `json:"width,omitempty"`
 	Height   int     `json:"height,omitempty"`
 	Duration float64 `json:"duration,omitempty"`
-	// Lat and Lon are where it was taken, in degrees.
-	Lat *float64 `json:"lat,omitempty"`
-	Lon *float64 `json:"lon,omitempty"`
+	// Lat and Lon are where it was taken, in degrees, and Place the town,
+	// region, and country there.
+	Lat   *float64   `json:"lat,omitempty"`
+	Lon   *float64   `json:"lon,omitempty"`
+	Place *PlaceJSON `json:"place,omitempty"`
 	// Labels is the description, once the file has one.
 	Labels *LabelsJSON `json:"labels,omitempty"`
+	// Note is what the owner wrote about the picture where it came from
+	// (the description in Google Photos); Albums and People are the albums
+	// it was in and the people named in it there. From says where these
+	// come from: "google-photos".
+	Note     string   `json:"note,omitempty"`
+	Albums   []string `json:"albums,omitempty"`
+	People   []string `json:"people,omitempty"`
+	Favorite bool     `json:"favorite,omitempty"`
+	From     string   `json:"from,omitempty"`
 	// Live is the video half of a Live Photo.
 	Live *FileJSON `json:"live,omitempty"`
 	// Stack is set when similar pictures were taken moments apart.
@@ -153,6 +150,10 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 	} else if lib != nil {
 		if it := lib.ByFile(f); it != nil {
 			out.Taken, out.DateFrom, out.Copies, out.Stack, m = it.Taken.Format(wallTime), it.DateFrom, it.Copies, stackJSON(it.Stack), it.Meta
+			out.Place = placeJSON(it.Place)
+			if o := it.Origin; o != nil {
+				out.Note, out.Albums, out.People, out.Favorite, out.From = o.Description, o.Albums, o.People, o.Favorite, o.From
+			}
 			if it.Live != nil {
 				j := fileJSON(*it.Live)
 				out.Live = &j

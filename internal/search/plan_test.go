@@ -46,7 +46,7 @@ func TestQuickPlan(t *testing.T) {
 		{"room 2046", Plan{Queries: []string{"room 2046"}}, ""},
 		{"the", Plan{Queries: []string{"the"}}, ""},
 	} {
-		got := quickPlan(tc.q, now, cams)
+		got := quickPlan(tc.q, now, cams, nil)
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q:\n got  %+v\n want %+v", tc.q, got, tc.want)
 		}

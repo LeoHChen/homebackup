@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/LeoHChen/homebackup/internal/engine"
+	"github.com/LeoHChen/homebackup/internal/places"
 )
 
 // Hit is one search result.
@@ -23,6 +24,8 @@ type Hit struct {
 	Stack *StackRef
 	// Taken is the capture time, zero if unknown.
 	Taken time.Time
+	// Place is where it was taken, such as "Kyoto, Japan", or "".
+	Place string
 }
 
 // Result is the answer to one query.
@@ -33,7 +36,7 @@ type Result struct {
 	// Mode is "semantic" when the query was matched by meaning, "keyword"
 	// when the model server was unreachable and only words in the
 	// descriptions were matched, or "browse" when the request was only
-	// about time, kind, or camera and every such picture is listed.
+	// about time, place, kind, or camera and every such picture is listed.
 	Mode string
 	// Translated is the English form of a query asked in another language.
 	Translated string
@@ -72,6 +75,7 @@ type Service struct {
 	Engine *engine.Engine
 
 	library libraryCache
+	places  placeCache
 }
 
 // Ranking. The cosine between the query and a description decides the
@@ -109,9 +113,10 @@ const (
 )
 
 // wordMatch says how much of the query's words an item contains: described
-// counts words in the caption and tags, printed those found only in the
-// text read off the picture. Both are fractions of the number of terms.
-func wordMatch(d *doc, terms []string) (described, printed float64) {
+// counts words in the caption and tags and in note (what the owner wrote
+// about the picture), printed those found only in the text read off the
+// picture. Both are fractions of the number of terms.
+func wordMatch(d *doc, note string, terms []string) (described, printed float64) {
 	if len(terms) == 0 {
 		return 0, 0
 	}
@@ -119,7 +124,7 @@ func wordMatch(d *doc, terms []string) (described, printed float64) {
 	var nd, np int
 	for _, t := range terms {
 		switch {
-		case containsWord(d.lower, t):
+		case containsWord(d.lower, t) || (note != "" && containsWord(note, t)):
 			nd++
 		case d.lowerText != "" && containsWord(d.lowerText, t):
 			if inText {
@@ -177,28 +182,70 @@ func (s *Service) facts(snap *snapshot, now time.Time) LibraryFacts {
 	return f
 }
 
+// atlas returns the finder of places for requests. A word that is one of
+// the library's own tags ("orange", "bath") is not taken for a place on its
+// own account, unless more pictures were taken there than have the tag.
+func (s *Service) atlas(lib *Library, snap *snapshot) atlas {
+	if lib == nil {
+		return nil
+	}
+	return func(name string, plain bool) *Area {
+		a := lib.area(name, plain)
+		if a != nil && plain {
+			snap.tagsOnce.Do(func() {
+				snap.tagCount = map[string]int{}
+				for i := range snap.docs {
+					for _, t := range snap.docs[i].labels.Tags {
+						snap.tagCount[strings.ToLower(t)]++
+					}
+				}
+			})
+			if a.Count <= snap.tagCount[strings.ToLower(strings.TrimSpace(name))] {
+				return nil
+			}
+		}
+		return a
+	}
+}
+
 // plan works out what q means.
-func (s *Service) plan(ctx context.Context, q string, snap *snapshot, opt Options, res *Result) (Plan, error) {
+func (s *Service) plan(ctx context.Context, q string, snap *snapshot, lib *Library, opt Options, res *Result) (Plan, error) {
 	now := opt.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
 	now = wallClock(now)
 	foreign := hasNonLatin(q)
+	where := s.atlas(lib, snap)
 	think := s.LLM != nil && (foreign || len(wordsOf(q)) >= thinkWords)
 	if think && !opt.Plain {
-		p, err := s.LLM.Understand(ctx, q, s.facts(snap, now))
+		facts := s.facts(snap, now)
+		if lib != nil {
+			facts.Places, facts.where = lib.topPlaces(14), where
+		}
+		p, err := s.LLM.Understand(ctx, q, facts)
 		switch {
 		case err == nil && (len(p.Queries) > 0 || p.Filtered() || p.Sort != ""):
 			// The model reads meaning well and counts days badly: it decides
 			// whether the request names a time ("June" may be a person), and
 			// when the rules know that time, their dates stand.
-			r := quickPlan(q, now, snap.cameras)
+			r := quickPlan(q, now, snap.cameras, where)
 			if p.timed() && r.timed() {
 				p.From, p.To, p.Months, p.year = r.From, r.To, r.Months, r.year
 			}
 			if p.Camera == "" {
 				p.Camera = r.Camera
+			}
+			if p.Area == nil && r.Area != nil {
+				// "in buenos aires", and the library has pictures from there.
+				p.Area = r.Area
+				p.Queries = withoutPlace(p.Queries, r.Area, p.Camera)
+			}
+			// When the rules account for every word ("photos from Japan in
+			// 2019"), nothing was said about what the pictures show: what
+			// the model added to look for is its own idea.
+			if len(r.Queries) == 0 && (r.Filtered() || r.Sort != "") {
+				p.Queries = nil
 			}
 			return p, nil
 		case ctx.Err() != nil:
@@ -218,7 +265,7 @@ func (s *Service) plan(ctx context.Context, q string, snap *snapshot, opt Option
 		}
 	}
 	res.CanThink = think && opt.Plain
-	return quickPlan(english, now, snap.cameras), nil
+	return quickPlan(english, now, snap.cameras, where), nil
 }
 
 // Search answers the request q.
@@ -236,7 +283,7 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 		return Result{}, err
 	}
 	res := Result{Mode: "keyword"}
-	plan, err := s.plan(ctx, q, snap, opt, &res)
+	plan, err := s.plan(ctx, q, snap, lib, opt, &res)
 	if err != nil {
 		return Result{}, err
 	}
@@ -259,7 +306,36 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 		return d.meta.Taken
 	}
 	camera := wordsOf(plan.Camera)
+	// Where it was taken, and what its owner wrote about it: the library
+	// may know that from where the file came from.
+	itemOf := func(d *doc) *Item {
+		if lib != nil {
+			return lib.BySHA(d.sha)
+		}
+		return nil
+	}
+	placeOf := func(d *doc) *places.Place {
+		if it := itemOf(d); it != nil {
+			return it.Place
+		}
+		return s.places.of(&d.meta)
+	}
+	noteOf := func(d *doc) string {
+		if it := itemOf(d); it != nil && it.Origin != nil && it.Origin.Description != "" {
+			return strings.ToLower(it.Origin.Description)
+		}
+		return ""
+	}
 	pass := func(d *doc) bool {
+		if plan.Area != nil {
+			m := &d.meta
+			if it := itemOf(d); it != nil && it.Meta != nil {
+				m = it.Meta
+			}
+			if !plan.Area.holds(placeOf(d), m, d.lower+" "+noteOf(d)) {
+				return false
+			}
+		}
 		if plan.timed() && !plan.inTime(dateOf(d)) &&
 			!(plan.year != "" && (containsWord(d.lower, plan.year) || containsWord(d.lowerText, plan.year))) {
 			return false
@@ -320,8 +396,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 			continue
 		}
 		score, exact, matched := 0.0, false, false
+		note := noteOf(d)
 		for k := range plan.Queries {
-			described, printed := wordMatch(d, terms[k])
+			described, printed := wordMatch(d, note, terms[k])
 			bonus := keywordBonus*described + printedBonus*printed
 			var sc float64
 			switch {
@@ -371,7 +448,8 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 	hits := make([]Hit, 0, len(all))
 	for _, h := range all {
 		if h.Score >= cut || h.exact {
-			h.Taken = dateOf(snap.bySHA[h.SHA256])
+			d := snap.bySHA[h.SHA256]
+			h.Taken, h.Place = dateOf(d), PlaceLabel(placeOf(d))
 			hits = append(hits, h.Hit)
 		}
 	}

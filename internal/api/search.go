@@ -33,6 +33,8 @@ type SearchItemJSON struct {
 	// Taken is the capture time as the wall clock where it was taken
 	// ("2024-05-14T10:22:33", no zone).
 	Taken string `json:"taken,omitempty"`
+	// Place is where it was taken, such as "Kyoto, Japan".
+	Place string `json:"place,omitempty"`
 }
 
 // UnderstoodJSON is what a search request was taken to mean.
@@ -47,6 +49,8 @@ type UnderstoodJSON struct {
 	To     string `json:"to,omitempty"`
 	Media  string `json:"media,omitempty"`
 	Camera string `json:"camera,omitempty"`
+	// Place is where the pictures were to be taken, such as "Kyoto, Japan".
+	Place string `json:"place,omitempty"`
 	// Sort is "relevance", "newest", or "oldest": the order of the items.
 	Sort string `json:"sort"`
 	// Smart is true when the model read the request, false when rules did.
@@ -61,6 +65,9 @@ func understood(p search.Plan, mode string) UnderstoodJSON {
 	u := UnderstoodJSON{Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
 	if u.Queries == nil {
 		u.Queries = []string{}
+	}
+	if p.Area != nil {
+		u.Place = p.Area.Label
 	}
 	if u.Sort == "" {
 		u.Sort = "relevance"
@@ -98,7 +105,7 @@ func searchItem(h search.Hit, f catalog.File, copies int) SearchItemJSON {
 	if tags == nil {
 		tags = []string{}
 	}
-	it := SearchItemJSON{File: fileJSON(f), Caption: h.Caption, Tags: tags, Text: h.Text, Score: h.Score, Copies: copies, Stack: stackJSON(h.Stack)}
+	it := SearchItemJSON{File: fileJSON(f), Caption: h.Caption, Tags: tags, Text: h.Text, Score: h.Score, Copies: copies, Stack: stackJSON(h.Stack), Place: h.Place}
 	if it.Stack != nil {
 		it.Stack.Cover = false // a result list has one picture per stack anyway
 	}

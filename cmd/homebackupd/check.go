@@ -22,10 +22,15 @@ type searchCheck struct {
 	// lists files that must not be.
 	Want []string `json:"want"`
 	Not  []string `json:"not"`
-	// Every is a word that every top result must have in its caption or tags.
+	// Every is a word that every top result must have in its caption or
+	// tags, or in the name of the place it was taken in.
 	Every string `json:"every"`
 	// Min is the least number of results.
 	Min int `json:"min"`
+	// Place is part of the name of the place the request must be limited
+	// to ("Kyoto"); NoPlace says it must not be limited to any ("orange").
+	Place   string `json:"place"`
+	NoPlace bool   `json:"noPlace"`
 }
 
 // runSearchCheck runs the requests in a file against the index and reports
@@ -83,13 +88,26 @@ func runSearchCheck(ctx context.Context, svc *search.Service, cat *catalog.Catal
 		}
 		if word := strings.ToLower(c.Every); word != "" {
 			for i, h := range hits {
-				if !strings.Contains(strings.ToLower(h.Caption+" "+strings.Join(h.Tags, " ")), word) {
+				if !strings.Contains(strings.ToLower(h.Caption+" "+strings.Join(h.Tags, " ")+" "+h.Place), word) {
 					problems = append(problems, fmt.Sprintf("result %d does not mention %q: %s", i+1, c.Every, h.Caption))
 					break
 				}
 			}
 		}
+		read := ""
+		if res.Plan.Area != nil {
+			read = res.Plan.Area.Label
+		}
+		switch {
+		case c.NoPlace && read != "":
+			problems = append(problems, fmt.Sprintf("read as pictures taken in %s", read))
+		case c.Place != "" && !strings.Contains(strings.ToLower(read), strings.ToLower(c.Place)):
+			problems = append(problems, fmt.Sprintf("not read as pictures taken in %s (place: %q)", c.Place, read))
+		}
 		how := res.Mode
+		if read != "" {
+			how += ", in " + read
+		}
 		if res.Plan.Smart {
 			how += ", read by the model"
 		}

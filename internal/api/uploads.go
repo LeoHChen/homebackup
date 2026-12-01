@@ -42,6 +42,7 @@ func (s *Server) uploadRoutes(mux *http.ServeMux) {
 	h("HEAD /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request) { s.uploadOffset(w, r) })
 	h("PATCH /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request) { s.appendUpload(w, r, locks) })
 	h("POST /api/v1/uploads/{id}/complete", func(w http.ResponseWriter, r *http.Request) { s.completeUpload(w, r, locks) })
+	s.backupRoutes(mux)
 }
 
 func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +96,17 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil && !errors.Is(err, catalog.ErrNotFound) {
 		s.internalError(w, err)
 		return
+	}
+	// A phone's backup does not store what the server holds already, in
+	// whatever place: the photo may have arrived from a computer before.
+	if s.Engine.SkipsHeld(req.Source) {
+		if f, held, err := s.Engine.Held(r.Context(), req.SHA256); err != nil {
+			s.internalError(w, err)
+			return
+		} else if held {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "exists", "file": fileJSON(f)})
+			return
+		}
 	}
 
 	me := PrincipalFrom(r.Context()).DeviceID

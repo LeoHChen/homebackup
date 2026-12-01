@@ -134,6 +134,10 @@ type snapshot struct {
 	// facts is what the model is told about the library, made on first use.
 	factsOnce sync.Once
 	facts     LibraryFacts
+	// tagCount says how many pictures have each tag (in lower case), made
+	// on first use.
+	tagsOnce sync.Once
+	tagCount map[string]int
 }
 
 type snapshotKey struct {

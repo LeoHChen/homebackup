@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
+	"github.com/LeoHChen/homebackup/internal/places"
 	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
@@ -43,7 +44,15 @@ type Item struct {
 	Taken    time.Time
 	DateFrom string
 	// Meta is what the file says about itself; nil until it has been read.
+	// Where the file does not say where it was taken and its Origin does,
+	// the place is the Origin's.
 	Meta *Meta
+	// Origin is what the place the file came from knew about it (a
+	// description, albums, people), or nil.
+	Origin *catalog.Origin
+	// Place is where it was taken, when the file records its coordinates
+	// and they are near a known town or inside a country.
+	Place *places.Place
 	// Live is the video half of a Live Photo.
 	Live *catalog.File
 	// Stack is set for a picture in a stack of similar ones. Tile is false
@@ -65,7 +74,13 @@ type Library struct {
 	// Items holds every picture, newest first.
 	Items []*Item
 	// Months lists the months that have tiles, newest first.
-	Months  []Month
+	Months []Month
+	// Countries, Regions, and Towns are where the pictures were taken, each
+	// list starting with the place that has the most.
+	Countries, Regions, Towns []*PlaceGroup
+
+	groups  map[string]*PlaceGroup
+	located []geoPoint // the pictures that record where they were taken, newest first
 	bySHA   map[string]*Item
 	byID    map[int64]*Item
 	byMonth map[string][]*Item
@@ -96,10 +111,11 @@ func (l *Library) Tiles() int {
 }
 
 type libraryCache struct {
-	mu   sync.Mutex
-	seq  int64
-	snap *snapshot
-	lib  *Library
+	mu      sync.Mutex
+	seq     int64
+	origins int64
+	snap    *snapshot
+	lib     *Library
 }
 
 // Library returns the current library. It is rebuilt when files or the
@@ -123,11 +139,19 @@ func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, err
 	if err != nil {
 		return nil, err
 	}
+	stamp, err := s.Engine.Catalog.OriginsStamp(ctx)
+	if err != nil {
+		return nil, err
+	}
 	c := &s.library
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lib != nil && c.seq == seq && c.snap == snap {
+	if c.lib != nil && c.seq == seq && c.snap == snap && c.origins == stamp {
 		return c.lib, nil
+	}
+	origins, err := s.Engine.Catalog.Origins(ctx)
+	if err != nil {
+		return nil, err
 	}
 	files, err := s.Engine.Catalog.LiveFiles(ctx)
 	if err != nil {
@@ -141,7 +165,7 @@ func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, err
 	for _, in := range infos {
 		types[in.ID] = in.Type
 	}
-	c.lib, c.seq, c.snap = buildLibrary(files, types, snap), seq, snap
+	c.lib, c.seq, c.snap, c.origins = buildLibrary(files, types, snap, origins, s.places.of), seq, snap, stamp
 	return c.lib, nil
 }
 
@@ -160,8 +184,10 @@ func stemOf(name string) string {
 }
 
 // buildLibrary makes the library from the live files (ordered by source and
-// path), the type of each source, and the index.
-func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot) *Library {
+// path), the type of each source, the index, and what the files' origins
+// knew about them. where gives the place of a file that records its
+// coordinates.
+func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot, origins map[string]*catalog.Origin, where func(*Meta) *places.Place) *Library {
 	type slot struct{ source, dir, stem string }
 	slotOf := func(f catalog.File) slot {
 		return slot{f.Source, path.Dir(f.Path), strings.ToLower(stemOf(f.Name()))}
@@ -209,7 +235,15 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot)
 			}
 			continue
 		}
-		it := &Item{File: f, Copies: 1, Meta: snap.metas[f.SHA256]}
+		it := &Item{File: f, Copies: 1, Meta: snap.metas[f.SHA256], Origin: origins[f.SHA256]}
+		if o := it.Origin; o != nil && o.HasGPS && (it.Meta == nil || !it.Meta.HasGPS) {
+			m := Meta{Bytes: f.Size, Video: thumbs.Kind(f.Name()) == "video"}
+			if it.Meta != nil {
+				m = *it.Meta
+			}
+			m.HasGPS, m.Lat, m.Lon = true, o.Lat, o.Lon
+			it.Meta = &m
+		}
 		if d := snap.bySHA[f.SHA256]; d != nil {
 			it.Stack = d.stack
 		}
@@ -225,6 +259,8 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot)
 		switch t := types[it.File.Source]; {
 		case it.Meta != nil && !it.Meta.Taken.IsZero():
 			it.Taken, it.DateFrom = it.Meta.Taken, DateFromFile
+		case it.Origin != nil && !it.Origin.Taken.IsZero():
+			it.Taken, it.DateFrom = wallClock(it.Origin.Taken), DateFromSource
 		case t == "gphotos-takeout" || t == "device-upload" || t == "icloud-local":
 			// These sources set the file time to when the picture was taken.
 			it.Taken, it.DateFrom = wallClock(it.File.Modified), DateFromSource
@@ -286,6 +322,7 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot)
 			lib.Months[len(lib.Months)-1].Count++
 		}
 	}
+	lib.place(where)
 	return lib
 }
 

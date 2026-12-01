@@ -136,10 +136,13 @@ type Server struct {
 	// Sharing configures shared albums. Optional: without it links use the
 	// address they were made at and cannot be limited to e-mail addresses.
 	Sharing *Sharing
+	// MapTiles names a tile server for the map page. Optional.
+	MapTiles *MapTiles
 	// UI serves the web dashboard for every GET outside /api. Optional.
 	UI http.Handler
 
 	devices deviceSet
+	held    heldFiles
 }
 
 // Handler returns the root HTTP handler.

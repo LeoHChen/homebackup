@@ -53,6 +53,9 @@ type registered struct {
 	typ      string
 	schedule time.Duration
 	trigger  chan struct{}
+	// keepCopies stores an item although the server holds its content
+	// already (see Held).
+	keepCopies bool
 }
 
 // New returns an Engine.
@@ -72,6 +75,62 @@ func (e *Engine) Register(src source.Source, typ string, schedule time.Duration)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sources[src.ID()] = registered{src: src, typ: typ, schedule: schedule, trigger: make(chan struct{}, 1)}
+}
+
+// KeepCopies makes a source store every item, also those whose content the
+// server holds already in another place. Without it a Takeout import and a
+// phone's backup leave such items out.
+func (e *Engine) KeepCopies(id string, keep bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if r, ok := e.sources[id]; ok {
+		r.keepCopies = keep
+		e.sources[id] = r
+	}
+}
+
+// keeps reports whether a source of the given type holds on to its files:
+// a mirror of another service (Google Drive) drops a file when it is
+// deleted there, so its copy is not one to rely on.
+func keeps(typ string) bool {
+	return typ == WritableType || typ == "device-upload" || typ == "gphotos-takeout"
+}
+
+// Keeps reports whether a source of the given type holds on to its files.
+func (e *Engine) Keeps(typ string) bool { return keeps(typ) }
+
+// Held returns a live file with the given content in a source that holds
+// on to its files, if there is one.
+func (e *Engine) Held(ctx context.Context, sha256 string) (catalog.File, bool, error) {
+	files, err := e.Catalog.LiveFilesBySHA256(ctx, []string{sha256})
+	if err != nil {
+		return catalog.File{}, false, err
+	}
+	for _, f := range files[sha256] {
+		if typ, ok := e.SourceType(f.Source); ok && keeps(typ) {
+			return f, true, nil
+		}
+	}
+	return catalog.File{}, false, nil
+}
+
+// SkipsHeld reports whether a source leaves out items whose content the
+// server holds already.
+func (e *Engine) SkipsHeld(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r, ok := e.sources[id]
+	return ok && !r.keepCopies && (r.typ == "device-upload" || r.typ == "gphotos-takeout")
+}
+
+func (e *Engine) recordFacts(ctx context.Context, sha256 string, f *source.Facts) error {
+	if f == nil || sha256 == "" {
+		return nil
+	}
+	return e.Catalog.PutOrigin(ctx, catalog.Origin{
+		SHA256: sha256, From: f.From, Taken: f.Taken, HasGPS: f.HasGPS, Lat: f.Lat, Lon: f.Lon,
+		Description: f.Description, Albums: f.Albums, People: f.People, Favorite: f.Favorite,
+	}, e.Now())
 }
 
 // SourceInfo describes a registered source.
@@ -315,6 +374,9 @@ func (e *Engine) applyUpsert(ctx context.Context, src source.Source, it source.I
 		return err
 	}
 	if known && unchanged(old, it) {
+		if err := e.recordFacts(recorded(ctx), old.SHA256, it.Facts); err != nil {
+			return err
+		}
 		if old.Path == it.Path {
 			return nil
 		}
@@ -329,12 +391,38 @@ func (e *Engine) applyUpsert(ctx context.Context, src source.Source, it source.I
 			return err
 		}
 	}
+	if !known && e.SkipsHeld(src.ID()) {
+		// What the server holds already is not stored a second time; what
+		// this source knows about it is still worth keeping.
+		sum, err := e.hashOf(ctx, src, it)
+		if err != nil {
+			return err
+		}
+		if _, held, err := e.Held(ctx, sum); err != nil {
+			return err
+		} else if held {
+			return e.recordFacts(recorded(ctx), sum, it.Facts)
+		}
+	}
 	rc, err := src.Open(ctx, it)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
 	return e.Put(ctx, src.ID(), it, rc)
+}
+
+func (e *Engine) hashOf(ctx context.Context, src source.Source, it source.Item) (string, error) {
+	rc, err := src.Open(ctx, it)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, rc); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Put stores content for an item and records it in the catalog. It is used by
@@ -369,11 +457,13 @@ func (e *Engine) Put(ctx context.Context, sourceID string, it source.Item, r io.
 	if it.Size > 0 && res.Size != it.Size {
 		e.Log.Warn("size mismatch", "source", sourceID, "path", it.Path, "want", it.Size, "got", res.Size)
 	}
-	_, err = e.Catalog.PutFile(ctx, catalog.File{
+	if _, err = e.Catalog.PutFile(ctx, catalog.File{
 		Source: sourceID, SourceItemID: it.SourceID, Path: it.Path,
 		Size: res.Size, Modified: it.Modified, SHA256: res.SHA256, SourceChecksum: it.Checksum,
-	}, res.PreviousVersion, e.Now())
-	return err
+	}, res.PreviousVersion, e.Now()); err != nil {
+		return err
+	}
+	return e.recordFacts(ctx, res.SHA256, it.Facts)
 }
 
 // unchanged reports whether a source item has the same content as the catalog

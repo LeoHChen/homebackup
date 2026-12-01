@@ -55,6 +55,19 @@ CREATE TABLE IF NOT EXISTS versions (
 	created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS versions_file ON versions (file_id, created_at);
+CREATE INDEX IF NOT EXISTS files_sha ON files (sha256) WHERE deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS origins (
+	sha256      TEXT PRIMARY KEY,
+	origin      TEXT NOT NULL DEFAULT '',
+	taken       INTEGER,
+	lat         REAL,
+	lon         REAL,
+	description TEXT NOT NULL DEFAULT '',
+	albums      TEXT NOT NULL DEFAULT '[]',
+	people      TEXT NOT NULL DEFAULT '[]',
+	favorite    INTEGER NOT NULL DEFAULT 0,
+	updated_at  INTEGER NOT NULL
+);
 `
 
 // Catalog wraps the SQLite database.

@@ -284,7 +284,9 @@ paths:
       description: |
         The file, when and where it was taken, the camera, its size, its
         description, the video half of a Live Photo, and its stack. For the
-        viewer. Without a photo index only the file is returned.
+        viewer. Without a photo index only the file is returned. Where the
+        file does not record a place or a date and Google Photos did, those
+        are given, and dateFrom is "source".
       parameters:
         - { $ref: "#/components/parameters/FileId" }
       responses:
@@ -312,6 +314,12 @@ paths:
                   duration: { type: number, description: "Length of a video in seconds" }
                   lat: { type: number }
                   lon: { type: number }
+                  place: { $ref: "#/components/schemas/Place" }
+                  note: { type: string, description: "What the owner wrote about the picture where it came from (the description in Google Photos)" }
+                  albums: { type: array, items: { type: string }, description: "The albums it was in there" }
+                  people: { type: array, items: { type: string }, description: "The people named in it there" }
+                  favorite: { type: boolean }
+                  from: { type: string, example: google-photos, description: "Where note, albums, and people come from" }
                   labels: { $ref: "#/components/schemas/Labels" }
                   live: { $ref: "#/components/schemas/File" }
                   stack: { $ref: "#/components/schemas/Stack" }
@@ -383,6 +391,219 @@ paths:
                         stack: { $ref: "#/components/schemas/Stack" }
                         ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
         "404": { description: No photo index }
+  /places:
+    get:
+      summary: Where the photos and videos were taken
+      description: |
+        The countries, regions (states, provinces), and towns that pictures
+        were taken in, each list starting with the place that has the most.
+        A picture that records its coordinates gets its place from a list
+        of the world's towns built into the server; nothing is looked up
+        anywhere. Far from any town a picture has only a region or a
+        country. Returns 404 with code not_enabled without a photo index.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 2000 }, description: "How many towns to return" }
+      responses:
+        "200":
+          description: Places
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pictures: { type: integer, description: "Distinct photos and videos" }
+                  located: { type: integer, description: "Those that record where they were taken" }
+                  countries: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
+                  regions: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
+                  towns: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
+                  townCount: { type: integer, description: "How many towns there are in all" }
+                  tiles:
+                    type: object
+                    description: The tile server for the map's background, when one is configured ("map" in the configuration).
+                    properties:
+                      url: { type: string, example: "https://tile.example.org/{z}/{x}/{y}.png" }
+                      attribution: { type: string }
+        "404": { description: No photo index }
+  /places/photos:
+    get:
+      summary: The pictures taken in a place, newest first
+      description: |
+        One of place, cluster, or bbox says where; without any, every
+        picture that records where it was taken is listed. Of a stack of
+        similar pictures only the cover is listed.
+      parameters:
+        - { name: place, in: query, schema: { type: string, example: "JP.22/kyoto" }, description: "The key of a country, region, or town from GET /places" }
+        - { name: cluster, in: query, schema: { type: string }, description: "The key of a cluster from GET /map" }
+        - { name: bbox, in: query, schema: { type: string, example: "-10,35,30,60" }, description: "west,south,east,north in degrees; west may be greater than east across the date line" }
+        - { name: limit, in: query, schema: { type: integer, default: 300, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: Tiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  offset: { type: integer }
+                  place: { $ref: "#/components/schemas/PlaceGroup" }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, description: "File ID" }
+                        t: { $ref: "#/components/schemas/WallTime" }
+                        video: { type: boolean }
+                        dur: { type: number, description: "Length of a video in seconds" }
+                        live: { type: boolean, description: "A Live Photo" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+                        ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
+        "400": { description: Invalid bbox, cluster, limit, or offset }
+        "404": { description: "No photo index, or no pictures were taken in the place" }
+  /map:
+    get:
+      summary: The pictures inside a box, grouped for a map
+      description: |
+        Pictures that a map at the given zoom would draw on top of each
+        other form one cluster. Zoom 0 shows the world 256 points wide in
+        the Web Mercator projection; each level doubles it.
+      parameters:
+        - { name: zoom, in: query, schema: { type: integer, default: 2, minimum: 0, maximum: 22 } }
+        - { name: bbox, in: query, schema: { type: string }, description: "west,south,east,north in degrees; default the whole world" }
+      responses:
+        "200":
+          description: Clusters, the largest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  zoom: { type: integer }
+                  total: { type: integer, description: "Pictures in the clusters" }
+                  located: { type: integer, description: "Pictures in the library that record where they were taken" }
+                  clusters:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        lat: { type: number }
+                        lon: { type: number }
+                        count: { type: integer }
+                        box: { type: array, items: { type: number }, description: "west, south, east, north of its pictures" }
+                        key: { type: string, description: "For GET /places/photos?cluster=" }
+                        cover: { type: string, description: "File ID of the newest picture" }
+                        ph: { type: string, description: "The cover's colour placeholder" }
+                        place: { type: string, example: "Kyoto, Japan" }
+        "400": { description: Invalid zoom or bbox }
+        "404": { description: No photo index }
+  /map/labels:
+    get:
+      summary: The largest towns inside a box, for the map to name
+      parameters:
+        - { name: bbox, in: query, schema: { type: string }, description: "west,south,east,north in degrees" }
+        - { name: limit, in: query, schema: { type: integer, default: 30, maximum: 200 } }
+      responses:
+        "200":
+          description: Towns, the largest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  places:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        lat: { type: number }
+                        lon: { type: number }
+                        population: { type: integer }
+  /map/world:
+    get:
+      summary: Outlines of countries, state borders, and lakes
+      description: |
+        What the dashboard's map draws when no tile server is configured,
+        from Natural Earth. The body is JSON sent with Content-Encoding
+        gzip: scale (steps per degree), land (each with a name n, country
+        code c, label point l, least zoom to name it z, box b, and rings
+        r), lines, and lakes. A ring is a list of whole numbers x0, y0,
+        dx1, dy1, ...: the first point and then each point's difference
+        from the one before, in steps of 1/scale degrees (longitude,
+        latitude).
+      responses:
+        "200": { description: The outlines }
+  /backup/known:
+    post:
+      summary: Ask which originals of a phone the server already has
+      description: |
+        For photos a phone has not read yet: by file name, size in bytes,
+        and the instant the photo was taken, the server says whether it
+        holds that very file in a source that keeps its files. A match
+        spares fetching the original from iCloud. It is enough to skip an
+        upload; it is not proof for deleting (see POST /backup/check).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items:
+                  type: array
+                  maxItems: 2000
+                  items:
+                    type: object
+                    properties:
+                      name: { type: string, example: "IMG_0001.HEIC" }
+                      size: { type: integer, format: int64 }
+                      taken: { type: string, format: date-time }
+      responses:
+        "200":
+          description: One entry per item, null where the server has no such file
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  known:
+                    type: array
+                    items:
+                      type: object
+                      nullable: true
+                      properties:
+                        sha256: { type: string }
+                        file: { type: string, description: "File ID" }
+        "400": { description: Invalid body or more than 2000 items }
+  /backup/check:
+    post:
+      summary: Ask which fingerprints the server holds right now
+      description: |
+        A fingerprint (SHA-256 of a file) is held when a live file with
+        that content is in a source that keeps its files (not a mirror of
+        another service) and is on the disk at its full size. This is
+        what "safe to delete from the phone" rests on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sha256: { type: array, maxItems: 2000, items: { type: string } }
+      responses:
+        "200":
+          description: The fingerprints, sorted into held and missing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  held: { type: array, items: { type: string } }
+                  missing: { type: array, items: { type: string } }
+        "400": { description: Invalid body, a fingerprint that is not lowercase hex SHA-256, or more than 2000 }
   /files/{id}/labels:
     get:
       summary: Caption and tags of a photo or video
@@ -402,11 +623,14 @@ paths:
 
         A request of three words or more, or in a language other than English,
         is first read by the model: it says what the pictures should show (in
-        one to three phrasings), when they were taken, what kind they are,
-        with which camera, and in what order to list them, and may ask a
-        question back. Shorter requests, and all requests while the model is
-        away, are read by rules that know years, months, seasons, "last
-        week", "videos", "newest", and camera names. The answer says what was
+        one to three phrasings), when and where they were taken, what kind
+        they are, with which camera, and in what order to list them, and may
+        ask a question back. Shorter requests, and all requests while the
+        model is away, are read by rules that know years, months, seasons,
+        "last week", "videos", "newest", camera names, and places. A town,
+        region, or country limits the search to pictures taken there when
+        the library has any; a picture without coordinates passes when its
+        description names the place. The answer says what was
         understood. Returns 404 with code not_enabled when search is not set
         up.
       parameters:
@@ -428,7 +652,7 @@ paths:
                 properties:
                   query: { type: string }
                   total: { type: integer, description: "How many pictures match in all" }
-                  mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, kind, or camera, and every such picture is listed." }
+                  mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, place, kind, or camera, and every such picture is listed." }
                   translated: { type: string, description: "The English form of a query asked in another language" }
                   canThink: { type: boolean, description: "With plain: the model has not read this request; the same search without plain asks it" }
                   understood:
@@ -441,6 +665,7 @@ paths:
                       to: { type: string, format: date, description: "The day after the last" }
                       media: { type: string, enum: [video, screenshot, document] }
                       camera: { type: string }
+                      place: { type: string, example: "Kyoto, Japan", description: "Where the pictures were to be taken" }
                       sort: { type: string, enum: [relevance, newest, oldest] }
                       smart: { type: boolean, description: "true: read by the model; false: by the rules" }
                       ask: { type: string, description: "A question back to the user" }
@@ -458,6 +683,7 @@ paths:
                         copies: { type: integer, description: "How many files have this same content" }
                         stack: { $ref: "#/components/schemas/Stack" }
                         taken: { $ref: "#/components/schemas/WallTime" }
+                        place: { type: string, example: "Kyoto, Japan" }
         "400": { description: Missing q or invalid limit }
         "404": { description: Search is not set up }
   /shares:
@@ -659,7 +885,10 @@ paths:
     post:
       summary: Start a resumable upload (iPhone app, and file saves to drive sources)
       description: |
-        Device-upload sources dedupe by assetId. Drive sources create a new
+        Device-upload sources dedupe by assetId, and do not store content
+        the server already holds in any source that keeps its files (unless
+        the source has the option "copies": "keep"): the answer is then
+        status "exists" with that file. Drive sources create a new
         file at path, or with fileId add a new version of that file. If the
         file changed since baseSha256 (edited elsewhere) or was deleted, the
         upload is saved as "<name> (conflict from <device> <time>).<ext>"
@@ -693,8 +922,9 @@ paths:
         "200":
           description: |
             Either an existing session for the same item is resumed
-            (uploadId and offset), or the item is already backed up
-            with the same SHA-256 (status "exists", nothing to upload).
+            (uploadId and offset), or the content is already on the server
+            with the same SHA-256 (status "exists" and the file that has
+            it, which may be in another source; nothing to upload).
         "400": { description: Not a device-upload or drive source, invalid path, size, or sha256 }
         "404": { description: "Drive sources: fileId not found" }
         "409": { description: "Another device is uploading this item, or (drive, no fileId) the path is taken" }
@@ -869,6 +1099,34 @@ components:
         id: { type: string }
         count: { type: integer, description: "Pictures in the stack" }
         cover: { type: boolean, description: "In folder listings and stack members: the picture to show for the stack" }
+    Place:
+      type: object
+      description: Where a picture was taken.
+      properties:
+        label: { type: string, example: "Kyoto, Japan" }
+        town: { type: string, description: "Empty far from any town" }
+        region: { type: string }
+        country: { type: string }
+        cc: { type: string, description: "The country's two-letter code" }
+        key: { type: string, description: "The most local place group the picture is in, for GET /places/photos" }
+    PlaceGroup:
+      type: object
+      description: The pictures taken in one town, region, or country.
+      properties:
+        key: { type: string, example: "JP.22/kyoto" }
+        kind: { type: string, enum: [country, region, town] }
+        name: { type: string }
+        label: { type: string, example: "Kyoto, Japan" }
+        region: { type: string }
+        country: { type: string }
+        cc: { type: string }
+        count: { type: integer }
+        cover: { type: string, description: "File ID of the newest picture taken there" }
+        ph: { type: string, description: "The cover's colour placeholder" }
+        lat: { type: number, description: "Towns: the middle of the town" }
+        lon: { type: number }
+        first: { $ref: "#/components/schemas/WallTime" }
+        last: { $ref: "#/components/schemas/WallTime" }
     WallTime:
       type: string
       example: "2024-05-14T10:22:33"

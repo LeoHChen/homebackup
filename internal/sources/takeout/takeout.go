@@ -10,6 +10,11 @@
 // Takeout repeats a photo in every album that contains it, so items are
 // identified by (file name, size, capture time): the same photo from
 // several albums or from a newer Takeout is stored once.
+//
+// What Google Photos knows beyond the file goes along as the item's Facts:
+// the description, the place (also one set by hand), the albums, the
+// people named, and whether it is a favorite. Items in the trash are left
+// out.
 package takeout
 
 import (
@@ -113,7 +118,13 @@ func (s *Source) Changes(ctx context.Context, cursor string) (source.ChangeSet, 
 			return source.ChangeSet{}, fmt.Errorf("read metadata in %s: %w", a.key, err)
 		}
 	}
-	items, err := s.mediaItems(*next, sidecars)
+	albums := map[string]string{}
+	for _, a := range archives {
+		if err := albumTitles(a.fsys, albums); err != nil {
+			return source.ChangeSet{}, fmt.Errorf("read albums in %s: %w", a.key, err)
+		}
+	}
+	items, err := s.mediaItems(*next, sidecars, albums)
 	if err != nil {
 		return source.ChangeSet{}, fmt.Errorf("read %s: %w", next.key, err)
 	}
@@ -200,12 +211,92 @@ type sidecarKey struct {
 
 type sidecar struct {
 	Title          string `json:"title"`
+	Description    string `json:"description"`
 	PhotoTakenTime struct {
 		Timestamp string `json:"timestamp"`
 	} `json:"photoTakenTime"`
 	CreationTime struct {
 		Timestamp string `json:"timestamp"`
 	} `json:"creationTime"`
+	// GeoData is the place Google Photos shows (it may have been set by
+	// hand); GeoDataExif the one written in the file.
+	GeoData     geo `json:"geoData"`
+	GeoDataExif geo `json:"geoDataExif"`
+	People      []struct {
+		Name string `json:"name"`
+	} `json:"people"`
+	Favorited bool `json:"favorited"`
+	Trashed   bool `json:"trashed"`
+}
+
+type geo struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+func (g geo) ok() bool {
+	return (g.Latitude != 0 || g.Longitude != 0) && g.Latitude >= -90 && g.Latitude <= 90 && g.Longitude >= -180 && g.Longitude <= 180
+}
+
+// facts is what the sidecar says beyond the file.
+func (sc sidecar) facts() *source.Facts {
+	f := &source.Facts{From: "google-photos", Taken: sc.taken(), Description: strings.TrimSpace(sc.Description), Favorite: sc.Favorited}
+	for _, g := range []geo{sc.GeoData, sc.GeoDataExif} {
+		if g.ok() {
+			f.HasGPS, f.Lat, f.Lon = true, g.Latitude, g.Longitude
+			break
+		}
+	}
+	for _, p := range sc.People {
+		if n := strings.TrimSpace(p.Name); n != "" {
+			f.People = append(f.People, n)
+		}
+	}
+	return f
+}
+
+// yearFolder matches the folders Takeout makes for pictures by year
+// ("Photos from 2023", "Fotos von 2023"); every other folder is an album.
+var yearFolder = regexp.MustCompile(`^\D*(19|20)\d\d$`)
+
+// notAlbums are folders that are neither a year nor an album.
+var notAlbums = map[string]bool{"Archive": true, "Trash": true, "Bin": true, "Locked Folder": true, "Failed Videos": true, "": true, ".": true}
+
+// albumTitles returns the title of every album folder: what its
+// metadata.json says, or the folder's name.
+func albumTitles(fsys fs.FS, into map[string]string) error {
+	return fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Base(name) != "metadata.json" {
+			return err
+		}
+		rel, ok := photosPath(name)
+		if !ok {
+			return nil
+		}
+		b, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		var m struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(b, &m) == nil && strings.TrimSpace(m.Title) != "" {
+			into[path.Dir(rel)] = strings.TrimSpace(m.Title)
+		}
+		return nil
+	})
+}
+
+// albumOf names the album a folder of the export stands for, or "".
+func albumOf(dir string, titles map[string]string) string {
+	if t := titles[dir]; t != "" {
+		return t
+	}
+	base := path.Base(dir)
+	if strings.Contains(dir, "/") || notAlbums[base] || yearFolder.MatchString(base) {
+		return ""
+	}
+	return base
 }
 
 func (sc sidecar) taken() time.Time {
@@ -272,9 +363,9 @@ func lookupSidecar(idx map[sidecarKey]sidecar, dir, base string) (sidecar, bool)
 	return sidecar{}, false
 }
 
-func (s *Source) mediaItems(a archive, sidecars map[sidecarKey]sidecar) ([]source.Item, error) {
+func (s *Source) mediaItems(a archive, sidecars map[sidecarKey]sidecar, albums map[string]string) ([]source.Item, error) {
 	var items []source.Item
-	seen := map[string]bool{}
+	seen := map[string]int{} // item ID -> its place in items
 	err := fs.WalkDir(a.fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -293,14 +384,29 @@ func (s *Source) mediaItems(a archive, sidecars map[sidecarKey]sidecar) ([]sourc
 			return err
 		}
 		taken := fi.ModTime().UTC()
-		if sc, ok := lookupSidecar(sidecars, path.Dir(rel), base); ok && !sc.taken().IsZero() {
-			taken = sc.taken()
+		facts := &source.Facts{From: "google-photos"}
+		if sc, ok := lookupSidecar(sidecars, path.Dir(rel), base); ok {
+			if sc.Trashed {
+				return nil
+			}
+			if !sc.taken().IsZero() {
+				taken = sc.taken()
+			}
+			facts = sc.facts()
 		}
+		album := albumOf(path.Dir(rel), albums)
 		id := itemID(base, fi.Size(), taken)
-		if seen[id] {
-			return nil // same photo in another album folder
+		if i, ok := seen[id]; ok {
+			// The same photo in another album folder.
+			if album != "" {
+				items[i].Facts.Albums = append(items[i].Facts.Albums, album)
+			}
+			return nil
 		}
-		seen[id] = true
+		if album != "" {
+			facts.Albums = []string{album}
+		}
+		seen[id] = len(items)
 		s.entries[id] = entry{fsys: a.fsys, name: name}
 		items = append(items, source.Item{
 			SourceID: id,
@@ -308,6 +414,7 @@ func (s *Source) mediaItems(a archive, sidecars map[sidecarKey]sidecar) ([]sourc
 			Size:     fi.Size(),
 			Modified: taken,
 			Checksum: "size:" + strconv.FormatInt(fi.Size(), 10),
+			Facts:    facts,
 		})
 		return nil
 	})
