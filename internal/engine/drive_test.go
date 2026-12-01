@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/source"
@@ -126,4 +127,51 @@ func TestDriveOperations(t *testing.T) {
 func isDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
+}
+
+// A caller that goes away after the file was moved to the trash, or after
+// new content was written, must not leave the catalog describing the old
+// state. (A slow disk and a client timeout did exactly that.)
+func TestCatalogIsUpdatedEvenIfTheCallerGoesAway(t *testing.T) {
+	v := newDrive(t)
+	f := v.putDrive(t, "docs/a.txt", "one")
+
+	// The clock is read after the store has changed and before the catalog
+	// is written: cancel the caller's context exactly there.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := v.e.Now
+	v.e.Now = func() time.Time { cancel(); return now() }
+	if err := v.e.DeleteItem(ctx, f.ID); err != nil {
+		t.Fatalf("DeleteItem with a caller that left: %v", err)
+	}
+	got, err := v.e.Catalog.GetFile(context.Background(), f.ID)
+	if err != nil || got.DeletedAt == nil || got.TrashPath == "" {
+		t.Fatalf("catalog after delete = %+v, %v; want it in the trash", got, err)
+	}
+	if _, err := os.Stat(got.TrashPath); err != nil {
+		t.Fatalf("trashed copy: %v", err)
+	}
+
+	ctx, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	// Put reads the clock once for the parent folder, then once more when
+	// the content is in place.
+	calls := 0
+	v.e.Now = func() time.Time {
+		if calls++; calls == 2 {
+			cancel2()
+		}
+		return now()
+	}
+	it := source.Item{SourceID: NewItemID(), Path: "docs/b.txt", Modified: v.clock}
+	if err := v.e.Put(ctx, "files", it, strings.NewReader("two")); err != nil {
+		t.Fatalf("Put with a caller that left: %v", err)
+	}
+	if b, err := v.e.Catalog.FileBySourceItem(context.Background(), "files", it.SourceID); err != nil || b.Size != 3 {
+		t.Fatalf("catalog after put = %+v, %v", b, err)
+	}
+	if v.driveFile(t, "docs/b.txt") != "two" {
+		t.Fatal("content of b.txt")
+	}
 }

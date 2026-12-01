@@ -98,6 +98,7 @@ func (e *Engine) MoveItem(ctx context.Context, id int64, newPath string) (catalo
 		if err := e.Store.MoveDir(f.Source, f.Path, newPath); err != nil {
 			return catalog.File{}, err
 		}
+		ctx = recorded(ctx)
 		if err := e.Catalog.MoveTree(ctx, f.Source, f.Path, newPath); err != nil {
 			return catalog.File{}, err
 		}
@@ -105,6 +106,7 @@ func (e *Engine) MoveItem(ctx context.Context, id int64, newPath string) (catalo
 		if err := e.Store.Move(f.Source, f.Path, newPath); err != nil {
 			return catalog.File{}, err
 		}
+		ctx = recorded(ctx)
 		if err := e.Catalog.MoveFile(ctx, f.ID, newPath); err != nil {
 			return catalog.File{}, err
 		}
@@ -132,6 +134,9 @@ func (e *Engine) DeleteItem(ctx context.Context, id int64) error {
 		return err
 	}
 	// Files first, then folders (deepest last in path order, so reverse).
+	// Once the first file is in the trash, the rest follows even if the
+	// caller stops waiting: half a folder in the trash helps nobody.
+	ctx = recorded(ctx)
 	for _, d := range below {
 		if !d.IsDir {
 			if err := e.applyDelete(ctx, f.Source, sourceItem(d)); err != nil {
