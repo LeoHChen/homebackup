@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -53,6 +54,28 @@ type Config struct {
 	Sources   []Source  `json:"sources"`
 	// Search turns on photo search by description. Optional.
 	Search *Search `json:"search,omitempty"`
+	// Sharing configures links to shared albums. Optional.
+	Sharing *Sharing `json:"sharing,omitempty"`
+}
+
+// Sharing configures shared albums: read-only links to a set of photos.
+// They work without any of this on the home network; these settings are
+// for reaching the server from outside.
+type Sharing struct {
+	// PublicURL is the address of the server from the internet, e.g.
+	// "https://photos.example.com". Share links are built from it.
+	PublicURL string `json:"publicURL,omitempty"`
+	// Access describes the Cloudflare Access applications in front of
+	// PublicURL. With it a share can be limited to e-mail addresses.
+	Access *Access `json:"access,omitempty"`
+}
+
+// Access identifies Cloudflare Access applications.
+type Access struct {
+	// TeamDomain is the team's login host, e.g. "example.cloudflareaccess.com".
+	TeamDomain string `json:"teamDomain"`
+	// Audiences are the AUD tags of the applications that cover this server.
+	Audiences []string `json:"audiences"`
 }
 
 // Search configures photo search: a vision model describes each photo and
@@ -185,6 +208,16 @@ func (c Config) Validate() error {
 		}
 		if s.Workers < 0 || s.Workers > 16 {
 			errs = append(errs, errors.New("search.workers must be between 1 and 16"))
+		}
+	}
+	if sh := c.Sharing; sh != nil {
+		if sh.PublicURL != "" {
+			if u, err := url.Parse(sh.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, errors.New("sharing.publicURL must be an http(s) URL such as https://photos.example.com"))
+			}
+		}
+		if a := sh.Access; a != nil && (a.TeamDomain == "" || strings.Contains(a.TeamDomain, "/") || len(a.Audiences) == 0) {
+			errs = append(errs, errors.New("sharing.access needs teamDomain (like example.cloudflareaccess.com) and at least one audience"))
 		}
 	}
 	seen := map[string]bool{}

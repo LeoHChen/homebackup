@@ -303,7 +303,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, search: renderSearch, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 
@@ -447,6 +447,12 @@ function nextSteps(st, devices) {
 }
 function step(done, title, text, action) { return { done, title, text, action }; }
 
+// Whether photo folders are shown grouped (the default) or file by file.
+const groupPref = {
+  get() { try { return localStorage.getItem('hb.group') !== '0'; } catch { return true; } },
+  set(on) { try { localStorage.setItem('hb.group', on ? '1' : '0'); } catch {} },
+};
+
 // ---------- files ----------
 async function sourcesList() {
   if (!status) status = await api('GET', '/status');
@@ -503,7 +509,16 @@ async function renderFiles(params, main) {
     }
     const media = items.filter(f => f.media).length;
     if (media > 0 && media >= items.filter(f => !f.isDir).length * 0.5) {
-      body.replaceChildren(gridView(src, items, writable, load));
+      const group = groupPref.get();
+      const toggle = h('input', { type: 'checkbox', checked: group, onchange: () => { groupPref.set(toggle.checked); load(); } });
+      const view = gridView(src, items, writable, load, group);
+      const holder = h('div');
+      const sel = selectionFor(view, holder, () => (path.split('/').pop() || sourceName(src)));
+      body.replaceChildren(
+        h('div', { class: 'row', style: 'margin-bottom:10px' },
+          h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
+          h('label', { class: 'row hint' }, toggle, 'Group similar photos, and fold Live Photo videos and edit files into their photo')),
+        holder, view);
     } else {
       body.replaceChildren(listView(src, items, writable, load));
     }
@@ -546,17 +561,21 @@ function listView(src, items, writable, reload) {
     })));
 }
 
-function gridView(src, items, writable, reload) {
+function gridView(src, items, writable, reload, group = true) {
   const folders = items.filter(f => f.isDir);
-  const files = items.filter(f => !f.isDir);
+  let files = items.filter(f => !f.isDir);
+  files.forEach(f => { delete f.companions; });
+  if (group) files = foldCompanions(files);
+  else files = files.map(f => ({ ...f, stack: null }));
   const wrap = h('div');
   if (folders.length) wrap.append(h('div', { class: 'chips' }, folders.map(f => h('button', { class: 'small', onclick: () => nav('files', { source: src.id, path: f.path }) }, '📁 ' + f.name))));
-  const grid = h('div', { class: 'grid' }, files.map(f => {
+  const grid = h('div', { class: 'grid' }, stackedTiles(files, f => {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
     const tile = h('div', { class: 'tile', onclick: () => preview(f, { src, writable, reload, siblings: files }) },
       h('div', { class: 'thumb' }, img || fileIcon(f)),
       h('div', { class: 'cap', title: f.name }, f.name));
     if (img) lazyThumb(img, f.id, 'small');
+    tile._file = f;
     return tile;
   }));
   wrap.append(grid);
@@ -636,10 +655,13 @@ function preview(f, ctx = {}) {
   }
   const labels = h('div', { class: 'labels' });
   if (f.media) showLabels(labels, f, ctx.labels);
+  const companions = (f.companions || []).length ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Belongs to this photo: ',
+    f.companions.map(c => h('button', { class: 'small', style: 'margin-right:6px', onclick: () => download(c) }, (c.media === 'video' ? 'Live Photo video' : 'Edit file') + ' · ' + c.name))) : null;
   openModal(h('div', null,
     h('h2', { style: 'overflow-wrap:anywhere' }, f.name),
     box,
     labels,
+    companions,
     h('div', { style: 'margin-top:12px' }, info),
     h('div', { class: 'modal-actions' },
       h('button', { onclick: () => showVersions(f, ctx.reload) }, 'Versions'),
@@ -733,14 +755,14 @@ async function renderPhotos(params, main) {
   const r = await api('GET', '/files?source=' + encodeURIComponent(src.id) + '&path=' + encodeURIComponent(path));
   const items = (r.items || []);
   const folders = items.filter(f => f.isDir).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
-  const media = items.filter(f => !f.isDir).sort((a, b) => new Date(b.modified) - new Date(a.modified));
+  const media = foldCompanions(items.filter(f => !f.isDir).sort((a, b) => new Date(b.modified) - new Date(a.modified)));
   body.replaceChildren();
   if (!items.length) {
     body.append(h('div', { class: 'empty' }, src.type === 'device-upload' ? 'No photos yet. Turn on backup in the HomeBackup app on your iPhone.' : 'No photos yet. Put your Takeout zip files in ' + ((src.options && src.options.inbox) || 'the inbox folder') + ' and sync.'));
     return;
   }
   if (folders.length) body.append(h('div', { class: 'chips' }, folders.map(f => h('button', { onclick: () => nav('photos', { source: src.id, path: f.path }) }, f.name))));
-  if (media.length) body.append(h('div', { class: 'grid' }, media.map(f => {
+  if (media.length) body.append(h('div', { class: 'grid' }, stackedTiles(media, f => {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
     const tile = h('div', { class: 'tile', onclick: () => preview(f) }, h('div', { class: 'thumb' }, img || fileIcon(f)), h('div', { class: 'cap', title: f.name }, f.name));
     if (img) lazyThumb(img, f.id, 'small');
@@ -771,6 +793,39 @@ function searchProgress(st) {
 }
 
 const PAGE = 120;
+
+// Similar pictures taken moments apart are shown as one tile with "+N".
+// The badge opens the others right after it; clicking again closes them.
+// loadOthers returns the tiles of the other pictures (a promise).
+function addStackBadge(tile, others, loadOthers) {
+  if (others < 1) return;
+  let open = null;
+  const badge = h('button', { class: 'stack-badge', title: 'Show ' + others + ' similar ' + (others === 1 ? 'picture' : 'pictures') }, '+' + others);
+  badge.addEventListener('click', async e => {
+    e.stopPropagation();
+    if (open) {
+      open.forEach(t => t.remove());
+      open = null;
+      badge.textContent = '+' + others;
+      tile.classList.remove('stack-open');
+      return;
+    }
+    badge.disabled = true;
+    try {
+      open = await loadOthers();
+      open.forEach(t => t.classList.add('stack-member'));
+      tile.after(...open);
+      badge.textContent = '−';
+      tile.classList.add('stack-open');
+    } catch (ex) {
+      toast(friendly(ex), 'err');
+    } finally {
+      badge.disabled = false;
+    }
+  });
+  tile.querySelector('.thumb').append(badge);
+}
+
 function resultTile(it, files) {
   const f = it.file;
   const img = h('img', { alt: it.caption || f.name, loading: 'lazy' });
@@ -778,7 +833,55 @@ function resultTile(it, files) {
     h('div', { class: 'thumb' }, img),
     h('div', { class: 'cap desc' }, it.caption || f.name));
   lazyThumb(img, f.id, 'small');
+  tile._file = f;
+  if (it.stack) {
+    addStackBadge(tile, it.stack.count - 1, async () => {
+      const r = await api('GET', '/stacks/' + encodeURIComponent(it.stack.id));
+      return (r.items || []).filter(m => m.file.id !== f.id).map(m => resultTile({ ...m, stack: null }, files));
+    });
+  }
   return tile;
+}
+
+// A Live Photo is a picture plus a short video with the same name, and an
+// edited picture has an .AAE file beside it. Shown as files they triple the
+// grid, so they are folded into their picture: f.companions lists them.
+function foldCompanions(files) {
+  const stem = n => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(0, i) : n; };
+  const photos = new Map();
+  for (const f of files) if (f.media === 'photo' && !photos.has(stem(f.name))) photos.set(stem(f.name), f);
+  const out = [];
+  for (const f of files) {
+    const p = photos.get(stem(f.name));
+    const sidecar = /\.aae$/i.test(f.name);
+    if (p && p !== f && (f.media === 'video' || sidecar)) (p.companions = p.companions || []).push(f);
+    else out.push(f);
+  }
+  return out;
+}
+
+// In a folder listing every picture of a stack is present: show the cover
+// and keep the rest behind its badge. makeTile turns a file into a tile.
+function stackedTiles(files, makeTile) {
+  const groups = new Map();
+  for (const f of files) {
+    if (!f.stack) continue;
+    if (!groups.has(f.stack.id)) groups.set(f.stack.id, []);
+    groups.get(f.stack.id).push(f);
+  }
+  const tiles = [];
+  const done = new Set();
+  for (const f of files) {
+    const g = f.stack && groups.get(f.stack.id);
+    if (!g || g.length < 2) { tiles.push(makeTile(f)); continue; }
+    if (done.has(f.stack.id)) continue;
+    done.add(f.stack.id);
+    const cover = g.find(m => m.stack.cover) || g[0];
+    const tile = makeTile(cover);
+    addStackBadge(tile, g.length - 1, async () => g.filter(m => m !== cover).map(makeTile));
+    tiles.push(tile);
+  }
+  return tiles;
 }
 
 // Every picture with one tag (or of one kind), a page at a time.
@@ -788,7 +891,9 @@ async function renderTag(params, main) {
   const info = h('p', { class: 'hint' }, 'Loading…');
   const grid = h('div', { class: 'grid' });
   const more = h('div', { class: 'more-row' });
-  main.replaceChildren(pageHead(title, h('a', { href: '#/explore', class: 'small' }, '← Explore')), info, grid, more);
+  const holder = h('div');
+  const sel = selectionFor(grid, holder, () => title);
+  main.replaceChildren(pageHead(title, h('button', { class: 'small', onclick: sel.toggle }, 'Select'), h('a', { href: '#/explore', class: 'small' }, '← Explore')), info, holder, grid, more);
   const files = [];
   let offset = 0;
   const load = async () => {
@@ -798,7 +903,7 @@ async function renderTag(params, main) {
     items.forEach(it => files.push(it.file));
     grid.append(...items.map(it => resultTile(it, files)));
     offset += items.length;
-    info.textContent = r.total ? r.total.toLocaleString() + (r.total === 1 ? ' picture' : ' pictures') + ', newest folder first' : 'Nothing here.';
+    info.textContent = r.total ? r.total.toLocaleString() + (r.total === 1 ? ' picture' : ' pictures') + ', newest folder first. Similar shots are grouped behind a +.' : 'Nothing here.';
     more.replaceChildren(offset < r.total ? h('button', { onclick: () => load().catch(e => toast(friendly(e), 'err')) }, 'Show more (' + (r.total - offset).toLocaleString() + ' left)') : '');
   };
   await load();
@@ -844,7 +949,169 @@ async function renderSearch(params, main) {
     return;
   }
   const files = items.map(it => it.file);
-  body.replaceChildren(h('div', { class: 'grid' }, items.map(it => resultTile(it, files))));
+  const grid = h('div', { class: 'grid' }, items.map(it => resultTile(it, files)));
+  const holder = h('div');
+  const sel = selectionFor(grid, holder, () => q);
+  body.replaceChildren(
+    h('div', { class: 'toolbar' },
+      h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
+      h('button', { class: 'small', onclick: () => shareDialog(files, q) }, 'Share these ' + files.length)),
+    holder, grid);
+}
+
+// ---------- selecting and sharing ----------
+// Turns the tiles inside container into things to pick: while selecting, a
+// click picks a tile instead of opening it. The bar goes at the top of host.
+function selectionFor(container, host, suggestTitle) {
+  const picked = new Map();
+  let on = false;
+  const count = h('b');
+  const share = h('button', { class: 'primary small', onclick: () => shareDialog([...picked.values()], suggestTitle && suggestTitle()) }, 'Share…');
+  const bar = h('div', { class: 'selectbar hidden' }, count, h('span', { class: 'hint' }, 'Click pictures to pick them.'), h('span', { class: 'grow' }),
+    share, h('button', { class: 'small', onclick: () => { picked.clear(); paint(); } }, 'Clear'), h('button', { class: 'small', onclick: () => set(false) }, 'Done'));
+  host.prepend(bar);
+  function paint() {
+    count.textContent = picked.size + ' selected';
+    share.disabled = picked.size === 0;
+    container.querySelectorAll('.tile').forEach(t => t.classList.toggle('selected', !!t._file && picked.has(t._file.id)));
+  }
+  function set(v) {
+    on = v;
+    if (!on) picked.clear();
+    bar.classList.toggle('hidden', !on);
+    container.classList.toggle('selecting-on', on);
+    paint();
+  }
+  container.addEventListener('click', e => {
+    if (!on || e.target.closest('.stack-badge')) return;
+    const t = e.target.closest('.tile');
+    if (!t || !t._file || t._file.isDir) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (picked.has(t._file.id)) picked.delete(t._file.id); else picked.set(t._file.id, t._file);
+    paint();
+  }, true);
+  return { toggle: () => set(!on) };
+}
+
+function copyButton(text, label = 'Copy link') {
+  const b = h('button', { class: 'small', onclick: async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; setTimeout(() => { b.textContent = label; }, 1500); }
+    catch { toast('Select the link and copy it by hand.', 'err'); }
+  } }, label);
+  return b;
+}
+
+function shareLimits(sh) {
+  const out = [];
+  if (sh.revokedAt) out.push('turned off');
+  else if (sh.expiresAt) out.push((new Date(sh.expiresAt) < new Date() ? 'expired ' : 'until ') + fmtDate(sh.expiresAt));
+  else out.push('no end date');
+  if (sh.hasPin) out.push('PIN');
+  if (sh.emails.length) out.push(sh.emails.length === 1 ? sh.emails[0] + ' only' : sh.emails.length + ' invited addresses');
+  out.push(sh.allowDownload ? 'downloads allowed' : 'view only');
+  return out.join(' · ');
+}
+
+// Makes a share link for the given files.
+async function shareDialog(files, suggested) {
+  if (!files.length) return;
+  let emailLimit = false;
+  try { emailLimit = !!(await api('GET', '/shares')).emailLimit; } catch (e) { if (e.status === 404) { toast('This server is too old for sharing. Update homebackupd.', 'err'); return; } }
+  const title = h('input', { value: suggested || 'Shared photos', maxlength: 200 });
+  const expiry = h('select', null, [['168', 'In 7 days'], ['24', 'In 1 day'], ['720', 'In 30 days'], ['0', 'Never']].map(([v, t]) => h('option', { value: v }, t)));
+  const pin = h('input', { placeholder: 'No PIN', autocomplete: 'off', maxlength: 32 });
+  const emails = h('input', { placeholder: emailLimit ? 'ann@example.com, bob@example.com' : 'Not available', disabled: !emailLimit });
+  const dl = h('input', { type: 'checkbox' });
+  const err = h('div', { class: 'error hidden' });
+  const create = h('button', { type: 'submit', class: 'primary' }, 'Create link');
+  const form = h('form', { onsubmit: async e => {
+    e.preventDefault();
+    err.classList.add('hidden');
+    create.disabled = true;
+    try {
+      const sh = await api('POST', '/shares', {
+        title: title.value, fileIds: files.map(f => f.id), expiresInHours: Number(expiry.value), pin: pin.value.trim(),
+        emails: emails.value.split(/[\s,;]+/).filter(Boolean), allowDownload: dl.checked,
+      });
+      openModal(h('div', null,
+        h('h2', null, 'Link created'),
+        h('p', null, 'Anyone you send this to can look at ' + (sh.items === 1 ? 'this picture' : 'these ' + sh.items + ' pictures') + ', and nothing else on the server.'),
+        h('div', { class: 'linkbox' }, h('span', { class: 'mono' }, sh.url), copyButton(sh.url)),
+        h('p', { class: 'hint' }, shareLimits(sh) + (sh.hasPin ? '. Send the PIN separately.' : '.')),
+        /^https?:\/\/[^/]*(\.local|localhost|\d+\.\d+\.\d+\.\d+)[:/]/.test(sh.url) ? h('p', { class: 'notice' }, 'This address only works on your home network. To share with people elsewhere, set "sharing.publicURL" on the server (see the README).') : null,
+        h('div', { class: 'modal-actions' }, h('button', { onclick: () => { closeModal(); nav('shared'); } }, 'All shared links'), h('button', { class: 'primary', onclick: closeModal }, 'Done'))));
+    } catch (ex) {
+      err.textContent = friendly(ex);
+      err.classList.remove('hidden');
+    } finally {
+      create.disabled = false;
+    }
+  } },
+    h('h2', null, 'Share ' + (files.length === 1 ? '1 picture' : files.length + ' pictures')),
+    h('p', { class: 'hint' }, 'Creates a short link to a view-only album of exactly these pictures.'),
+    h('div', { class: 'field' }, h('label', null, 'Title'), title),
+    h('div', { class: 'field' }, h('label', null, 'Link stops working'), expiry),
+    h('div', { class: 'field' }, h('label', null, 'PIN (optional)'), pin, h('div', { class: 'hint' }, 'Viewers must type it. 4 characters or more.')),
+    h('div', { class: 'field' }, h('label', null, 'Only these e-mail addresses (optional)'), emails,
+      h('div', { class: 'hint' }, emailLimit ? 'Viewers sign in with a code sent to their address. Leave empty for anyone with the link.' : 'Needs Cloudflare Access in front of the server (see the README).')),
+    h('label', { class: 'row field' }, dl, 'Let viewers download the originals'),
+    err,
+    h('div', { class: 'modal-actions' }, h('button', { type: 'button', onclick: closeModal }, 'Cancel'), create));
+  openModal(form);
+  setTimeout(() => title.select(), 0);
+}
+
+async function renderShared(params, main) {
+  const draw = async () => {
+    let r;
+    try { r = await api('GET', '/shares'); }
+    catch (e) {
+      if (e.status !== 404) throw e;
+      main.replaceChildren(pageHead('Shared'), h('div', { class: 'empty' }, 'This server is too old for sharing. Update homebackupd.'));
+      return;
+    }
+    const shares = r.shares || [];
+    main.replaceChildren(
+      pageHead('Shared'),
+      h('p', { class: 'hint' }, 'Links to view-only albums. To make one, search or open a folder, choose Select, pick pictures, then Share.'),
+      h('div', { class: 'card' }, shares.length === 0 ? h('div', { class: 'empty' }, 'Nothing is shared.') :
+        h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Album'), h('th', { class: 'num' }, 'Pictures'), h('th', null, 'Limits'), h('th', { class: 'num' }, 'Views'), h('th', null))),
+          h('tbody', null, shares.map(sh => h('tr', null,
+            h('td', null, h('div', null, h('b', null, sh.title), ' ', sh.open ? h('span', { class: 'badge ok' }, 'On') : h('span', { class: 'badge' }, 'Off')),
+              h('div', { class: 'hint mono' }, sh.url), h('div', { class: 'hint' }, 'Made ' + fmtAgo(sh.created))),
+            h('td', { class: 'num' }, sh.items.toLocaleString()),
+            h('td', { class: 'small' }, shareLimits(sh)),
+            h('td', { class: 'num', title: sh.lastView ? 'Last opened ' + fmtDate(sh.lastView) : '' }, sh.views.toLocaleString()),
+            h('td', { class: 'actions' },
+              sh.open ? copyButton(sh.url) : null,
+              h('button', { class: 'small', onclick: () => shareViews(sh) }, 'Who looked'),
+              sh.open ? h('button', { class: 'small danger', onclick: async () => {
+                if (!await confirmBox('Turn off this link?', 'Nobody can open "' + sh.title + '" with it anymore. This cannot be undone; make a new link to share again.', 'Turn off', true)) return;
+                try { await api('DELETE', '/shares/' + encodeURIComponent(sh.id)); toast('Link turned off'); draw(); }
+                catch (e) { toast(friendly(e), 'err'); }
+              } }, 'Turn off') : null)))))));
+  };
+  await draw();
+}
+
+async function shareViews(sh) {
+  let r;
+  try { r = await api('GET', '/shares/' + encodeURIComponent(sh.id)); }
+  catch (e) { toast(friendly(e), 'err'); return; }
+  const views = r.views || [];
+  openModal(h('div', null,
+    h('h2', null, 'Who looked at "' + sh.title + '"'),
+    views.length === 0 ? h('p', { class: 'muted' }, 'Nobody has opened this link yet.') :
+      h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'From'))),
+        h('tbody', null, views.map(v => h('tr', null,
+          h('td', { title: fmtDate(v.at) }, fmtAgo(v.at)),
+          h('td', null, v.email || h('span', { class: 'muted' }, 'not signed in')),
+          h('td', { class: 'mono small' }, v.addr || ''))))),
+    h('p', { class: 'hint', style: 'margin-top:10px' }, 'The last 100 openings. An e-mail address is known when the viewer came through Cloudflare Access.'),
+    h('div', { class: 'modal-actions' }, h('button', { onclick: closeModal }, 'Close'))), { wide: true });
 }
 
 // ---------- explore ----------

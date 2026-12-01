@@ -323,8 +323,100 @@ paths:
                         text: { type: string, description: "Legible text in the picture" }
                         score: { type: number, description: "Higher is better; comparable only within one response" }
                         copies: { type: integer, description: "How many files have this same content" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
         "400": { description: Missing q or invalid limit }
         "404": { description: Search is not set up }
+  /shares:
+    get:
+      summary: List shared albums
+      responses:
+        "200":
+          description: Shares
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shares: { type: array, items: { $ref: "#/components/schemas/Share" } }
+                  emailLimit: { type: boolean, description: "Whether shares can be limited to e-mail addresses (Cloudflare Access is configured)" }
+    post:
+      summary: Share a set of files as a view-only album
+      description: |
+        Returns a link (/s/{id}) that shows exactly these files to whoever
+        has it, within the limits given. Viewers never get a device token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileIds]
+              properties:
+                title: { type: string }
+                fileIds: { type: array, items: { type: string }, description: "1 to 2000 file IDs, in display order" }
+                expiresInHours: { type: number, description: "0 or absent: no end date. At most a year." }
+                pin: { type: string, description: "4 to 32 characters; viewers must enter it" }
+                emails: { type: array, items: { type: string }, description: "Only these addresses may view. Needs sharing.access in the configuration." }
+                allowDownload: { type: boolean, description: "Let viewers download originals. Default: screen-size pictures only (videos always play)." }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Share" } } } }
+        "400": { description: Invalid request }
+  /shares/{id}:
+    get:
+      summary: One share with its files and recent views
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Share
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  share: { $ref: "#/components/schemas/Share" }
+                  items: { type: array, items: { $ref: "#/components/schemas/File" } }
+                  views:
+                    type: array
+                    items: { type: object, properties: { at: { type: string, format: date-time }, email: { type: string }, addr: { type: string } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Turn a share off for good
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Turned off }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /stacks/{id}:
+    get:
+      summary: The similar pictures of one stack
+      description: |
+        Pictures taken at most a minute apart that look or are described
+        alike form a stack. Search results and folder listings show one of
+        them with a stack field; this returns all, in the order they were
+        taken. Stack IDs change as pictures arrive: 404 means reload.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        file: { $ref: "#/components/schemas/File" }
+                        caption: { type: string }
+                        tags: { type: array, items: { type: string } }
+                        taken: { type: string, format: date-time, description: "Capture time as the camera's wall clock" }
+                        stack: { $ref: "#/components/schemas/Stack" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /search/explore:
     get:
       summary: What is in the library, for browsing
@@ -620,6 +712,30 @@ components:
         deletedAt: { type: string, format: date-time }
         media: { type: string, enum: [photo, video], description: "Set for files that have a thumbnail" }
         parentId: { type: string, description: "ID of the containing folder, if it has one (empty at the top level and under folders implied by file paths)" }
+        stack: { $ref: "#/components/schemas/Stack" }
+    Share:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        url: { type: string, description: "The link to send" }
+        created: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        revokedAt: { type: string, format: date-time }
+        open: { type: boolean, description: "Not expired and not turned off" }
+        hasPin: { type: boolean }
+        emails: { type: array, items: { type: string } }
+        allowDownload: { type: boolean }
+        items: { type: integer, description: "Files in the share that still exist" }
+        views: { type: integer }
+        lastView: { type: string, format: date-time }
+    Stack:
+      type: object
+      description: Set on a picture that is one of several similar ones taken moments apart.
+      properties:
+        id: { type: string }
+        count: { type: integer, description: "Pictures in the stack" }
+        cover: { type: boolean, description: "In folder listings and stack members: the picture to show for the stack" }
     Labels:
       type: object
       properties:

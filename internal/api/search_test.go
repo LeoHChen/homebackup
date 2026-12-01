@@ -153,9 +153,62 @@ func TestSearchEndpoint(t *testing.T) {
 		t.Errorf("explore groups = %s", b)
 	}
 
+	// Stacks: two pictures taken seconds apart that look alike show as one.
+	taken := time.Date(2026, 7, 1, 15, 0, 0, 0, time.UTC)
+	stack := func(path, item string, at time.Time, size int64) FileJSON {
+		_, body := e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": item, "path": path}, []byte(path))
+		f := decode[FileJSON](t, body)
+		if err := idx.Put(ctx, search.Entry{SHA256: f.SHA256, Labels: search.Labels{Caption: "Hikers on a ridge.", Tags: []string{"hiking"}},
+			IndexedAt: time.Now(), Meta: search.Meta{Taken: at, PHash: 42, HasPHash: true, Bytes: size}}); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	s1 := stack("2026/07/IMG_10.JPG", "s1", taken, 100)
+	s2 := stack("2026/07/IMG_11.JPG", "s2", taken.Add(3*time.Second), 900)
+	_, b = e.req(t, "GET", "/api/v1/search?tag=hiking", "admin", nil, nil)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total != 1 || page.Items[0].Stack == nil || page.Items[0].Stack.Count != 2 ||
+		page.Items[0].File.ID != s2.ID || page.Items[0].Taken == nil {
+		t.Fatalf("tag page with a stack = %s", b)
+	}
+	resp, b = e.req(t, "GET", "/api/v1/stacks/"+page.Items[0].Stack.ID, "admin", nil, nil)
+	var members struct {
+		Items []SearchItemJSON `json:"items"`
+	}
+	if err := json.Unmarshal(b, &members); err != nil || resp.StatusCode != 200 || len(members.Items) != 2 ||
+		members.Items[0].File.ID != s1.ID || members.Items[1].Stack == nil || !members.Items[1].Stack.Cover {
+		t.Fatalf("stack members = %d %s", resp.StatusCode, b)
+	}
+	if resp, _ := e.req(t, "GET", "/api/v1/stacks/gone", "admin", nil, nil); resp.StatusCode != 404 {
+		t.Errorf("unknown stack = %d", resp.StatusCode)
+	}
+	// The folder listing marks both, and which one to show.
+	_, b = e.req(t, "GET", "/api/v1/files?source=iphone&path=2026/07", "admin", nil, nil)
+	var listing struct {
+		Items []FileJSON `json:"items"`
+	}
+	if err := json.Unmarshal(b, &listing); err != nil || len(listing.Items) != 2 || listing.Items[0].Stack == nil ||
+		listing.Items[0].Stack.Cover || !listing.Items[1].Stack.Cover || listing.Items[0].Stack.ID != listing.Items[1].Stack.ID {
+		t.Fatalf("listing = %s", b)
+	}
+
+	// The video half of a Live Photo is not a result of its own.
+	for _, name := range []string{"2026/08/IMG_20.HEIC", "2026/08/IMG_20.MOV", "2026/08/IMG_21.MOV"} {
+		_, body := e.upload(t, "admin", map[string]any{"source": "iphone", "itemId": name, "path": name}, []byte(name))
+		put(decode[FileJSON](t, body).SHA256, "A fountain.", "fountain")
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?tag=fountain", "admin", nil, nil)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total != 2 || page.Items[0].File.Name != "IMG_21.MOV" || page.Items[1].File.Name != "IMG_20.HEIC" {
+		t.Errorf("live photo halves in tag results: %s", b)
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?q=fountain", "admin", nil, nil)
+	if n := strings.Count(string(b), `"caption"`); n != 2 {
+		t.Errorf("search shows %d fountain results, want 2: %s", n, b)
+	}
+
 	resp, b = e.req(t, "GET", "/api/v1/search/status", "admin", nil, nil)
 	st := decode[map[string]any](t, b)
-	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(4) || len(st["topTags"].([]any)) == 0 {
+	if resp.StatusCode != 200 || st["enabled"] != true || st["indexed"] != float64(9) || len(st["topTags"].([]any)) == 0 {
 		t.Errorf("status = %s", b)
 	}
 }

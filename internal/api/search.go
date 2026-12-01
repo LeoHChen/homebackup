@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/search"
+	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
 
 // Search is what the API needs for photo search (see package search).
@@ -26,6 +28,43 @@ type SearchItemJSON struct {
 	Score   float64  `json:"score"`
 	// Copies is how many files have this same content (1 when unique).
 	Copies int `json:"copies"`
+	// Stack is set when this picture stands for several similar ones taken
+	// moments apart; GET /stacks/{id} lists them.
+	Stack *StackJSON `json:"stack,omitempty"`
+	// Taken is the capture time as the camera's wall clock.
+	Taken *time.Time `json:"taken,omitempty"`
+}
+
+// StackJSON says which stack of similar pictures a file is in.
+type StackJSON struct {
+	ID    string `json:"id"`
+	Count int    `json:"count"`
+	// Cover marks the picture to show for the stack (in folder listings,
+	// which hold every member).
+	Cover bool `json:"cover,omitempty"`
+}
+
+func stackJSON(r *search.StackRef) *StackJSON {
+	if r == nil {
+		return nil
+	}
+	return &StackJSON{ID: r.ID, Count: r.Count, Cover: r.Cover}
+}
+
+func searchItem(h search.Hit, f catalog.File, copies int) SearchItemJSON {
+	tags := h.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	it := SearchItemJSON{File: fileJSON(f), Caption: h.Caption, Tags: tags, Text: h.Text, Score: h.Score, Copies: copies, Stack: stackJSON(h.Stack)}
+	if it.Stack != nil {
+		it.Stack.Cover = false // a result list has one picture per stack anyway
+	}
+	if !h.Taken.IsZero() {
+		t := h.Taken
+		it.Taken = &t
+	}
+	return it
 }
 
 // LabelsJSON is the description of one photo or video.
@@ -41,6 +80,7 @@ func (s *Server) searchRoutes(mux *http.ServeMux) {
 	h("GET /api/v1/search", s.search)
 	h("GET /api/v1/search/status", s.searchStatus)
 	h("GET /api/v1/search/explore", s.searchExplore)
+	h("GET /api/v1/stacks/{id}", s.stackMembers)
 	h("GET /api/v1/files/{id}/labels", s.fileLabels)
 }
 
@@ -143,16 +183,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				f = c
 			}
 		}
-		if f == nil {
+		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
-		tags := h.Tags
-		if tags == nil {
-			tags = []string{}
-		}
-		items = append(items, SearchItemJSON{
-			File: parents.fill(fileJSON(*f)), Caption: h.Caption, Tags: tags, Text: h.Text, Score: h.Score, Copies: copies,
-		})
+		it := searchItem(h, *f, copies)
+		it.File = parents.fill(it.File)
+		items = append(items, it)
 	}
 	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items}
 	if res.Translated != "" {
@@ -204,14 +240,10 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 				f = c
 			}
 		}
-		if f == nil {
+		if f == nil || s.livePhotoHalf(r, *f) {
 			continue
 		}
-		tags := h.Tags
-		if tags == nil {
-			tags = []string{}
-		}
-		all = append(all, SearchItemJSON{File: fileJSON(*f), Caption: h.Caption, Tags: tags, Text: h.Text, Copies: copies})
+		all = append(all, searchItem(h, *f, copies))
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].File.Path > all[j].File.Path })
 	total := len(all)
@@ -224,6 +256,65 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 		all[i].File = parents.fill(all[i].File)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mode": "tag", "tag": q.Get("tag"), "kind": q.Get("kind"), "total": total, "offset": offset, "items": all})
+}
+
+// stackMembers serves GET /stacks/{id}: the similar pictures of one stack,
+// in the order they were taken.
+func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
+	if s.Search == nil {
+		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
+		return
+	}
+	hits, err := s.Search.Service.Index.StackMembers(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	shas := make([]string, len(hits))
+	for i, h := range hits {
+		shas[i] = h.SHA256
+	}
+	files, err := s.Engine.Catalog.LiveFilesBySHA256(r.Context(), shas)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	parents := s.parents(r)
+	items := make([]SearchItemJSON, 0, len(hits))
+	for _, h := range hits {
+		if fs := files[h.SHA256]; len(fs) > 0 {
+			it := searchItem(h, fs[0], len(fs))
+			it.File = parents.fill(it.File)
+			it.Stack = stackJSON(h.Stack) // here the cover flag matters
+			items = append(items, it)
+		}
+	}
+	if len(items) == 0 {
+		// Stacks are rebuilt as pictures arrive, so an old ID can be gone.
+		writeError(w, http.StatusNotFound, "not_found", "these pictures are no longer grouped; reload the page")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// livePhotoHalf reports whether f is the video half of a Live Photo: a
+// video with a photo of the same name beside it. The photo stands for
+// both, so the video is not a result of its own. (It can have a
+// description from a time when the two were in different folders.)
+func (s *Server) livePhotoHalf(r *http.Request, f catalog.File) bool {
+	if thumbs.Kind(f.Name()) != "video" {
+		return false
+	}
+	sibs, err := s.Engine.Catalog.LiveSiblings(r.Context(), f.Source, f.Path)
+	if err != nil {
+		return false
+	}
+	for _, sib := range sibs {
+		if thumbs.Kind(sib.Name()) == "photo" {
+			return true
+		}
+	}
+	return false
 }
 
 // ExploreTagJSON is one tile on the Explore page.

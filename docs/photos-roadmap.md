@@ -52,10 +52,10 @@ not useful for one person at home, or needs generative models.
 | Collections | Favorites, Screenshots, Documents, Videos, Recently added, Archive, Locked folder | Build: screenshots and documents exist as kinds; the rest in M5 |
 | Albums | Albums, auto-updating albums by face group | Build (M5); auto albums by person, place, or tag |
 | Memories | Time-based and themed memories, year recap | Build (M6): on this day, trips, year in review |
-| Stacks | Similar photos stacked with a top pick | Build (M6): Live Photos, bursts, RAW+JPEG, near-duplicates |
+| Stacks | Similar photos stacked with a top pick | Built: similar shots within a minute. Later (M6): RAW+JPEG |
 | Duplicates | None documented | Build (M6): a review page for exact and near duplicates |
 | Editing | Crop and filters; Magic Eraser, Best Take, AI edits and restyles | Later: crop and rotate. Skip the generative tools. |
-| Sharing | Partner sharing, shared albums with comments, links | Later: read-only album link. Skip the rest. |
+| Sharing | Partner sharing, shared albums with comments, links | Built: view-only album links with end date, PIN, or invited addresses. Skip the rest. |
 | Devices | TV screensaver, photo frames, Wardrobe | Skip |
 
 From Apple Photos, worth copying: a first-class **Duplicates** utility,
@@ -98,6 +98,9 @@ photo shows its real date.
 - **Google Takeout import** for the old Google Photos library: the
   importer exists; add dates, GPS, descriptions, and albums from the JSON
   sidecars into the index.
+  - [ ] TODO: export every Google Photos account with Takeout (one source
+    per account), import, and merge into the dated folders without
+    duplicating what is already there.
 - **"Safe to delete from phone" list:** what is verified on the server.
 
 Size: large (mostly app work). Done when a photo taken today is searchable
@@ -144,7 +147,8 @@ library and wrong merges can be fixed in two clicks.
 - **Favorites, archive** (hidden from the timeline, still searchable), and
   a **hidden** collection behind a second confirmation.
 - **Fix-ups:** edit caption, date, and place; re-describe one photo.
-- **Read-only share link** for an album on the home network.
+- **Share links** (built): a view-only album behind a short link, limited
+  by end date, PIN, or invited e-mail addresses.
 
 Size: medium.
 

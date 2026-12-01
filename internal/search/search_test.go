@@ -431,13 +431,13 @@ func TestLivePhotoVideoIsSkipped(t *testing.T) {
 	ctx := context.Background()
 	e.put(t, "DCIM/IMG_0001.PNG", pngOf(red, 0))
 	e.put(t, "DCIM/IMG_0001.MOV", []byte("the moving half of the live photo"))
-	todo, _, err := e.ix.scan(ctx)
+	todo, _, _, err := e.ix.scan(ctx)
 	if err != nil || len(todo) != 1 || todo[0].Path != "DCIM/IMG_0001.PNG" {
 		t.Fatalf("scan = %+v, %v", todo, err)
 	}
 	// A video on its own is described.
 	e.put(t, "DCIM/IMG_0002.MOV", []byte("a clip of its own"))
-	if todo, _, _ := e.ix.scan(ctx); len(todo) != 2 {
+	if todo, _, _, _ := e.ix.scan(ctx); len(todo) != 2 {
 		t.Fatalf("scan with a lone video = %+v", todo)
 	}
 }

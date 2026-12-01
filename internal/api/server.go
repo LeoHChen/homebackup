@@ -133,6 +133,9 @@ type Server struct {
 	Thumbs *thumbs.Generator
 	// Search answers photo searches. Optional.
 	Search *Search
+	// Sharing configures shared albums. Optional: without it links use the
+	// address they were made at and cannot be limited to e-mail addresses.
+	Sharing *Sharing
 	// UI serves the web dashboard for every GET outside /api. Optional.
 	UI http.Handler
 }
