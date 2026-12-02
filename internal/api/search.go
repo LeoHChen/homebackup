@@ -51,6 +51,8 @@ type UnderstoodJSON struct {
 	Camera string `json:"camera,omitempty"`
 	// Place is where the pictures were to be taken, such as "Kyoto, Japan".
 	Place string `json:"place,omitempty"`
+	// People are the people the pictures were to show, by name.
+	People []string `json:"people,omitempty"`
 	// Sort is "relevance", "newest", or "oldest": the order of the items.
 	Sort string `json:"sort"`
 	// Smart is true when the model read the request, false when rules did.
@@ -62,7 +64,7 @@ type UnderstoodJSON struct {
 }
 
 func understood(p search.Plan, mode string) UnderstoodJSON {
-	u := UnderstoodJSON{Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
+	u := UnderstoodJSON{Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, People: p.People, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
 	if u.Queries == nil {
 		u.Queries = []string{}
 	}

@@ -40,9 +40,10 @@ up — with the photos, the index, and the models all at home.
 | Timeline across all sources, with a full-window viewer | Done |
 | Town, region, and country of every picture with coordinates, without a lookup service | Done |
 | Places in Explore, a map with clusters, search by place | Done |
-| Google Takeout import with descriptions, places, albums, and people | Done; albums and people are stored and shown, pages for them come with M4 and M5 |
+| Google Takeout import with descriptions, places, albums, and people | Done; albums and people are stored and shown; a page for albums comes with M5 |
 | iPhone photo backup that skips what the server holds; "Free up space" | Built, compiled, and unit-tested; not yet tried on a phone |
-| People, albums, memories | Missing |
+| People: faces grouped and named, searchable; a summary of the library | Built; to be tried |
+| Albums, memories | Missing |
 
 ## What Google Photos does, and what to do about it
 
@@ -53,9 +54,9 @@ not useful for one person at home, or needs generative models.
 |---|---|---|
 | Backup | Phone backup, original or reduced quality, "Free up space" on the device, 30-day trash | Built (M2), to be tried on a phone. Originals only. Trash and versions exist. |
 | Timeline | Date grid with a floating date while scrolling | Built (M1) |
-| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things, text, dates, cameras, places, and sorting: done. People: M4. |
+| Search | People, places, things, text in photos, captions, camera models; sort by relevance or date | Things, text, dates, cameras, places, people by name, and sorting: done. |
 | Ask Photos | Conversational search and answers (Gemini, opt-in, still experimental) | Requests are read by the local model, which can ask back: built. Answers in words: M7. |
-| People and pets | Face groups: name, merge, hide, choose cover; pets with people | Build (M4) |
+| People and pets | Face groups: name, merge, hide, choose cover; pets with people | People: built (M4). Pets: later. |
 | Places | Places collection | Built (M3), with a map |
 | Collections | Favorites, Screenshots, Documents, Videos, Recently added, Archive, Locked folder | Build: screenshots and documents exist as kinds; the rest in M5 |
 | Albums | Albums, auto-updating albums by face group | Build (M5); auto albums by person, place, or tag |
@@ -161,28 +162,29 @@ computer.
 Left for later: correcting a place by hand (M5); names of parks,
 landmarks, and neighbourhoods; trips (M6).
 
-### M4. People and pets
+### M4. People and pets (built; to be tried)
 
-Needs a face model, which the LM Studio server cannot run. Two workable
-choices, both ONNX and both fine for personal use:
+- **A face service** (`tools/faces`: Python, ONNX Runtime, InsightFace
+  `buffalo_l`) beside the server: a picture in, face boxes and embeddings
+  out. The server calls it like it calls the model server and carries on
+  without it. The models are licensed for non-commercial use and are
+  downloaded by the owner, not shipped. YuNet + SFace (MIT) would be the
+  lighter, weaker alternative behind the same two requests.
+- **Grouping in the server:** a face joins the person of the face it is
+  most like (cosine 0.5; 0.6 for small or turned faces); three good faces
+  that are alike start a person. Groups whose average faces are very much
+  alike (0.7) are merged at once; where they are rather alike (0.42) the
+  owner is asked. One person is not twice in a picture: groups that
+  share a picture stay apart, which is what keeps siblings from merging.
+- **People page:** "Who is this?" one person at a time, name, merge,
+  review faces, hide. Names are searchable ("Anna at the beach"), and
+  the viewer shows who is in a picture.
+- **Summary page:** the library in numbers, with the people and places
+  with the most pictures.
 
-| Choice | Notes |
-|---|---|
-| InsightFace `buffalo_l` (what Immich uses) | Best accuracy. Pretrained weights are licensed for non-commercial use only. About 330 MB. |
-| YuNet + SFace (what PhotoPrism uses by default) | MIT detector, lighter, weaker on children and across many years. |
-
-- **A small face service** (Python + ONNX Runtime) on the server or on the
-  machine that runs the models: image in, face boxes and embeddings out.
-  The server calls it like it calls the model server today.
-- **Clustering in the server:** incremental, nearest-neighbour based, with
-  a nightly second pass for faces that had too few neighbours at first.
-  Start from Immich's defaults (distance 0.5, at least 3 faces).
-- **People page:** name, merge, split, hide, choose a cover. Names become
-  searchable ("Mom at the beach") and filterable, and feed auto albums.
-- **Pets:** later; the captions already find "dog" and "cat".
-
-Size: large. Done when naming about twenty people covers most of the
-library and wrong merges can be fixed in two clicks.
+Left for later: choosing a cover in the dashboard (the API has it); pets
+(the captions already find "dog" and "cat"); auto albums by person (M5);
+keeping names when the index is rebuilt from nothing.
 
 ### M5. Albums, favorites, archive
 
@@ -213,8 +215,8 @@ Size: medium. Depends on M1; trips depend on M3.
   "what did we eat on the trip last May?" into a plan: what the pictures
   show, in up to three phrasings, plus dates, kind, camera, and order. It
   asks a question back when the request depends on something the library
-  cannot know, and limits the search to a place. Still to do: people
-  filters (after M4), follow-up questions that remember the conversation,
+  cannot know, and limits the search to a place or to people named in
+  it. Still to do: follow-up questions that remember the conversation,
   and answers in words that cite the photos used.
 - **Better matching:** add an image embedding model (SigLIP 2 family) for
   "find similar" and for things captions miss; replace the text embedding
@@ -233,8 +235,8 @@ Size: medium. Depends on M1, M3, M4 for the filters to mean anything.
 - **Search quality:** keep a small set of real queries with expected
   photos, and run it when a model or the ranking changes
   (`homebackupd search-check`, built).
-- **Index schema:** `search.db` has a table for file metadata and grows
-  tables for faces and people. Places are worked out from coordinates
+- **Index schema:** `search.db` has tables for file metadata, faces, and
+  people (the names too, for now). Places are worked out from coordinates
   each time. Albums, names, and favorites are not derivable, so they live
   in the catalog (`origins` today) and are backed up with it.
 

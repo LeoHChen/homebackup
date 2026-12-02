@@ -111,6 +111,10 @@ type Search struct {
 	// the file does not record it (default true). Its answers are shown
 	// as guesses.
 	GuessPlaces *bool `json:"guessPlaces,omitempty"`
+	// Faces is the address of the face service (tools/faces), such as
+	// "http://127.0.0.1:8421". With it the faces in the pictures are
+	// grouped into people. Optional.
+	Faces string `json:"faces,omitempty"`
 }
 
 // TLS configures HTTPS.
@@ -224,6 +228,11 @@ func (c Config) Validate() error {
 		}
 		if s.VisionModel == "" || s.EmbedModel == "" {
 			errs = append(errs, errors.New("search needs visionModel and embedModel"))
+		}
+		if s.Faces != "" {
+			if u, err := url.Parse(s.Faces); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, errors.New("search.faces must be an http(s) URL such as http://127.0.0.1:8421"))
+			}
 		}
 		if s.Workers < 0 || s.Workers > 16 {
 			errs = append(errs, errors.New("search.workers must be between 1 and 16"))

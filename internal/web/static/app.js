@@ -321,7 +321,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, map: renderMap, place: renderPlace, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 // What a page set up outside its own elements (observers, window listeners)
@@ -359,7 +359,7 @@ function route() {
   const [name, qs] = hash.split('?');
   const params = new URLSearchParams(qs || '');
   const fn = routes[name] || renderOverview;
-  document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.nav === (routes[name] ? name : 'overview')));
+  document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.nav === (name === 'person' ? 'people' : routes[name] ? name : 'overview')));
   stopLive();
   leavePage();
   closeModal();
@@ -1257,7 +1257,8 @@ function infoPanel(info) {
       !coords && info.placeIdea ? [h('dt', null, 'Place'), h('dd', null, 'Perhaps ' + info.placeIdea.label,
         h('div', { class: 'hint small' }, 'The model\'s idea' + (info.placeIdea.why ? ': ' + info.placeIdea.why : '') + '. None of your other pictures were taken there, so it is not on the map.'))] : null,
       (info.albums || []).length ? [h('dt', null, info.albums.length === 1 ? 'Album' : 'Albums'), h('dd', null, info.albums.join(', '))] : null,
-      (info.people || []).length ? [h('dt', null, 'People'), h('dd', null, info.people.join(', '))] : null,
+      (info.faces || []).length ? [h('dt', null, 'People'), h('dd', null, facesRow(info, go))] : null,
+      (info.people || []).length ? [h('dt', null, (info.faces || []).length ? 'Named in Google Photos' : 'People'), h('dd', null, info.people.join(', '))] : null,
       h('dt', null, 'File'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, f.name),
       h('dt', null, 'Folder'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, h('a', { href: '#', onclick: e => { e.preventDefault(); go('files', { source: f.source, path: folder }); } }, folder || '(top level)')),
       info.live ? [h('dt', null, 'Live Photo'), h('dd', null, h('button', { class: 'small', onclick: () => download(info.live) }, 'Download the video'))] : null,
@@ -1454,9 +1455,10 @@ async function renderSearch(params, main) {
     if (u.media) chips.push(h('span', { class: 'chip when' }, { video: 'Videos', screenshot: 'Screenshots', document: 'Documents' }[u.media] || u.media));
     if (u.camera) chips.push(h('span', { class: 'chip when' }, '📷 ' + u.camera));
     if (u.place) chips.push(h('span', { class: 'chip when' }, '📍 ' + u.place));
+    for (const name of u.people || []) chips.push(h('span', { class: 'chip when' }, '👤 ' + name));
     const order = h('select', { class: 'sort', 'aria-label': 'Order', onchange: () => again({ sort: order.value }) },
       [['relevance', 'Best match first'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, t]) => h('option', { value: v, selected: v === u.sort }, t)));
-    const shown = u.smart || u.when || u.media || u.camera || u.place;
+    const shown = u.smart || u.when || u.media || u.camera || u.place || (u.people || []).length;
     plan.replaceChildren(
       h('div', { class: 'planbar' },
         shown ? h('span', { class: 'hint' }, u.smart ? 'Looking for' : 'Searching') : null,
@@ -1919,7 +1921,7 @@ function loadWorld() {
         return out;
       };
       return {
-        land: w.land.map(l => ({ name: l.n, zoom: l.z || 0, lx: mercX(l.l[0]), ly: mercY(l.l[1]), x0: mercX(l.b[0]), x1: mercX(l.b[2]), y0: mercY(l.b[3]), y1: mercY(l.b[1]), rings: l.r.map(ring) })),
+        land: w.land.map(l => ({ name: l.n, zoom: l.z || 0, lx: mercX(l.l[0]), ly: mercY(l.l[1]), x0: mercX(l.b[0]), x1: mercX(l.b[2]), y0: mercY(l.b[3]), y1: mercY(l.b[1]), code: l.c || '', rings: l.r.map(ring) })),
         lines: w.lines.map(ring), lakes: w.lakes.map(ring),
       };
     });
@@ -1930,7 +1932,7 @@ function loadWorld() {
 
 async function renderMap(params, main) {
   let pl;
-  try { pl = await api('GET', '/places?limit=1'); }
+  try { pl = await api('GET', '/places?limit=2000'); }
   catch (e) {
     if (e.status !== 404) throw e;
     main.replaceChildren(pageHead('Map'), h('div', { class: 'empty' }, e.code === 'not_enabled'
@@ -1947,15 +1949,30 @@ async function renderMap(params, main) {
   const pins = h('div', { class: 'map-pins' });
   const panel = h('aside', { class: 'map-panel hidden' });
   const credit = h('div', { class: 'map-credit' }, tiles ? (tiles.attribution || '') : 'Outlines: Natural Earth · Towns: GeoNames');
-  const wrap = h('div', { class: 'map-wrap' }, canvas, pins,
+  // Two things to see on the map: the pictures, in clusters, or the places
+  // they were taken in, as countries and towns that have been visited.
+  let mode = params.get('show') === 'places' ? 'places' : 'photos';
+  const visited = new Set((pl.countries || []).map(c => c.cc));
+  const towns = (pl.towns || []).filter(t => t.lat != null).sort((a, b) => b.count - a.count);
+  const note = h('span', { class: 'hint' });
+  const modeBox = h('div', { class: 'map-mode', role: 'group', 'aria-label': 'What the map shows' });
+  const paintMode = () => {
+    modeBox.replaceChildren(['photos', 'places'].map(m => h('button', { class: m === mode ? 'on' : '', 'aria-pressed': String(m === mode), onclick: () => setMode(m) }, m === 'photos' ? 'Photos' : 'Places')));
+    const n = (pl.countries || []).length, r = (pl.regions || []).length;
+    note.textContent = mode === 'places'
+      ? n.toLocaleString() + (n === 1 ? ' country' : ' countries') + ' · ' + r.toLocaleString() + (r === 1 ? ' region' : ' regions') + ' · ' + towns.length.toLocaleString() + (towns.length === 1 ? ' town' : ' towns')
+      : placedNote(pl);
+  };
+  const wrap = h('div', { class: 'map-wrap' }, canvas, pins, modeBox,
     h('div', { class: 'map-zoom' },
       h('button', { 'aria-label': 'Zoom in', onclick: () => zoomAt(W / 2, H / 2, 1) }, '+'),
       h('button', { 'aria-label': 'Zoom out', onclick: () => zoomAt(W / 2, H / 2, -1) }, '−'),
       h('button', { 'aria-label': 'Show every place', title: 'Show every place', onclick: () => fitAll() }, '⤢')),
     credit, panel);
   main.replaceChildren(
-    pageHead('Map', h('span', { class: 'hint' }, placedNote(pl))),
+    pageHead('Map', note),
     wrap);
+  paintMode();
 
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0, cx = 0.5, cy = 0.4, z = 1;
@@ -2008,6 +2025,20 @@ async function renderMap(params, main) {
     ctx.fillRect(0, 0, W, H);
     const S = size();
     const k0 = Math.floor(cx - W / 2 / S), k1 = Math.floor(cx + W / 2 / S); // which copies of the world are in view
+    // Names: a name is left out when it would cover another, or a pin.
+    const taken = clusters.map(c => { const x = sx(nearX(mercX(c.lon))), y = sy(mercY(c.lat)); return [x - c.r - 4, y - c.r - 10, x + c.r + 10, y + c.r + 4]; });
+    const write = (text, x, y, font, fill, dot) => {
+      ctx.font = font;
+      const w = ctx.measureText(text).width;
+      const box = [x - w / 2 - 4, y - 9, x + w / 2 + 4, y + 9];
+      if (box[2] < 0 || box[0] > W || box[3] < 0 || box[1] > H) return;
+      if (taken.some(t => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) return;
+      taken.push(box);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3; ctx.strokeStyle = color(tiles ? '--map-halo' : '--map-land'); ctx.strokeText(text, x, y);
+      ctx.fillStyle = fill; ctx.fillText(text, x, y);
+      if (dot) { ctx.beginPath(); ctx.arc(x, y + 11, 2, 0, 2 * Math.PI); ctx.fill(); }
+    };
     if (tiles) {
       const zi = Math.max(0, Math.min(19, Math.round(z)));
       const n = Math.pow(2, zi), ts = S / n;
@@ -2037,6 +2068,20 @@ async function renderMap(params, main) {
       ctx.lineJoin = 'round';
       ctx.strokeStyle = color('--map-border');
       ctx.stroke();
+      if (mode === 'places') {
+        // The countries there are pictures from.
+        ctx.beginPath();
+        for (let k = k0; k <= k1; k++) {
+          const v0 = cx - W / 2 / S - k, v1 = cx + W / 2 / S - k;
+          for (const l of world.land) {
+            if (!visited.has(l.code) || l.x1 < v0 || l.x0 > v1 || l.y1 < y0 || l.y0 > y1) continue;
+            for (const ring of l.rings) { trace(ring, k); ctx.closePath(); }
+          }
+        }
+        ctx.fillStyle = color('--map-visited');
+        ctx.fill('evenodd');
+        ctx.stroke();
+      }
       ctx.beginPath();
       for (let k = k0; k <= k1; k++) for (const ring of world.lakes) { trace(ring, k); ctx.closePath(); }
       ctx.fillStyle = color('--map-sea');
@@ -2047,21 +2092,8 @@ async function renderMap(params, main) {
         ctx.strokeStyle = color('--map-state');
         ctx.stroke();
       }
-      // Names: countries from afar, towns close up. A name is left out when
-      // it would cover another.
-      const taken = clusters.map(c => { const x = sx(nearX(mercX(c.lon))), y = sy(mercY(c.lat)); return [x - c.r - 4, y - c.r - 10, x + c.r + 10, y + c.r + 4]; });
-      const write = (text, x, y, font, fill, dot) => {
-        ctx.font = font;
-        const w = ctx.measureText(text).width;
-        const box = [x - w / 2 - 4, y - 9, x + w / 2 + 4, y + 9];
-        if (box[2] < 0 || box[0] > W || box[3] < 0 || box[1] > H) return;
-        if (taken.some(t => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) return;
-        taken.push(box);
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3; ctx.strokeStyle = color('--map-land'); ctx.strokeText(text, x, y);
-        ctx.fillStyle = fill; ctx.fillText(text, x, y);
-        if (dot) { ctx.beginPath(); ctx.arc(x, y + 11, 2, 0, 2 * Math.PI); ctx.fill(); }
-      };
+      if (mode === 'places') drawTowns(write);
+      // Names: countries from afar, towns close up.
       if (z < 6.5) {
         for (let k = k0; k <= k1; k++) for (const l of world.land) {
           if (z + 1 < l.zoom) continue; // too small to name from this far
@@ -2070,6 +2102,7 @@ async function renderMap(params, main) {
       }
       if (z >= 4.5) for (const t of labels) write(t.name, sx(nearX(mercX(t.lon))), sy(mercY(t.lat)) - 11, '12px ' + css.fontFamily, color('--map-town'), true);
     }
+    if (mode === 'places' && (tiles || !world)) drawTowns(write);
     if (focus) {
       const x = sx(nearX(mercX(focus.lon))), y = sy(mercY(focus.lat));
       ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI);
@@ -2079,6 +2112,45 @@ async function renderMap(params, main) {
     for (const c of clusters) {
       c.el.style.transform = 'translate(' + (sx(nearX(mercX(c.lon))) - c.r).toFixed(1) + 'px,' + (sy(mercY(c.lat)) - c.r).toFixed(1) + 'px)';
     }
+  }
+
+  // The towns there are pictures from: a dot each, the larger the more
+  // pictures, with the names of as many as there is room for.
+  const townRadius = t => Math.max(4, Math.min(13, 3 + Math.sqrt(t.count) * 0.3 + Math.max(0, z - 3) * 0.6));
+  const townAt = t => [sx(nearX(mercX(t.lon))), sy(mercY(t.lat))];
+  function drawTowns(write) {
+    const css = getComputedStyle(wrap);
+    const dot = css.getPropertyValue('--map-dot').trim(), ring = css.getPropertyValue('--map-land').trim(), ink = css.getPropertyValue('--map-town').trim();
+    const seen = [];
+    for (let i = towns.length - 1; i >= 0; i--) { // the largest last, on top
+      const t = towns[i], [x, y] = townAt(t), r = townRadius(t);
+      if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = dot; ctx.globalAlpha = hover === t ? 1 : 0.88; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.lineWidth = hover === t ? 3 : 2; ctx.strokeStyle = ring; ctx.stroke();
+      seen.push([t, x, y, r]);
+    }
+    // Names for the towns with the most pictures first; from afar only a few.
+    const most = z < 2.5 ? 8 : z < 4 ? 24 : 400;
+    seen.reverse().slice(0, most).forEach(([t, x, y, r]) => write(t.name, x, y - r - 10, '600 12px ' + css.fontFamily, ink, false));
+  }
+  let hover = null;
+  function townUnder(px, py) {
+    let best = null, bd = Infinity;
+    for (const t of towns) {
+      const [x, y] = townAt(t), d = Math.hypot(x - px, y - py);
+      if (d <= townRadius(t) + 5 && d < bd) { best = t; bd = d; }
+    }
+    return best;
+  }
+  function setMode(m) {
+    if (m === mode) return;
+    mode = m;
+    hover = null;
+    canvas.style.cursor = '';
+    panel.classList.add('hidden');
+    paintMode();
+    moved();
   }
 
   // What is in view, in degrees; null for the longitudes when the whole
@@ -2094,6 +2166,7 @@ async function renderMap(params, main) {
   async function refresh() {
     if (!W) return;
     const mine = ++asked;
+    if (mode === 'places') { clusters = []; labels = []; pins.replaceChildren(); redraw(); return; }
     const zi = Math.round(z);
     const box = viewBox(1.3).map(v => v.toFixed(5)).join(',');
     try {
@@ -2122,7 +2195,7 @@ async function renderMap(params, main) {
     moveTimer = setTimeout(() => {
       if (!wrap.isConnected) return;
       const lat = unmercY(cy).toFixed(4), lon = wrapLon(cx * 360 - 180).toFixed(4);
-      try { history.replaceState(history.state, '', '#/map?lat=' + lat + '&lon=' + lon + '&z=' + z.toFixed(2)); } catch {}
+      try { history.replaceState(history.state, '', '#/map?lat=' + lat + '&lon=' + lon + '&z=' + z.toFixed(2) + (mode === 'places' ? '&show=places' : '')); } catch {}
       refresh();
     }, 180);
   }
@@ -2154,11 +2227,14 @@ async function renderMap(params, main) {
 
   // A click on a cluster lists its pictures beside the map; a single
   // picture opens at once.
-  async function openCluster(c) {
+  function openCluster(c) {
+    return openPanel('cluster=' + encodeURIComponent(c.key), { cluster: c.key, at: c.lat + ',' + c.lon, title: c.place || 'Pictures here' }, c.place);
+  }
+  async function openPanel(query, page, place) {
+    const c = { place };
     const items = [];
-    const page = { cluster: c.key, at: c.lat + ',' + c.lon, title: c.place || 'Pictures here' };
     let r;
-    try { r = await api('GET', '/places/photos?limit=300&cluster=' + encodeURIComponent(c.key)); }
+    try { r = await api('GET', '/places/photos?limit=300&' + query); }
     catch (e) { toast(friendly(e), 'err'); return; }
     items.push(...(r.items || []));
     if (!items.length) return;
@@ -2181,15 +2257,29 @@ async function renderMap(params, main) {
   // Dragging moves the map, two fingers or the wheel zoom it.
   const fingers = new Map();
   let pinch = 0;
+  let dragged = 0;
   canvas.addEventListener('pointerdown', e => {
     canvas.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     pinch = 0;
+    dragged = 0;
   });
   canvas.addEventListener('pointermove', e => {
     const f = fingers.get(e.pointerId);
-    if (!f) return;
     const r = canvas.getBoundingClientRect();
+    if (!f) {
+      // Over a town: say which, and that it can be opened.
+      if (mode !== 'places') return;
+      const t = townUnder(e.clientX - r.left, e.clientY - r.top);
+      if (t !== hover) {
+        hover = t;
+        canvas.style.cursor = t ? 'pointer' : '';
+        canvas.title = t ? t.label + ' · ' + t.count.toLocaleString() + (t.count === 1 ? ' picture' : ' pictures') : '';
+        redraw();
+      }
+      return;
+    }
+    dragged += Math.abs(e.clientX - f.x) + Math.abs(e.clientY - f.y);
     if (fingers.size === 1) {
       cx -= (e.clientX - f.x) / size();
       cy -= (e.clientY - f.y) / size();
@@ -2205,7 +2295,14 @@ async function renderMap(params, main) {
     pinch = d;
   });
   const lift = e => { fingers.delete(e.pointerId); pinch = 0; };
-  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointerup', e => {
+    const one = fingers.size === 1 && dragged < 6;
+    lift(e);
+    if (!one || mode !== 'places') return;
+    const r = canvas.getBoundingClientRect();
+    const t = townUnder(e.clientX - r.left, e.clientY - r.top);
+    if (t) openPanel('place=' + encodeURIComponent(t.key), { key: t.key }, t.label);
+  });
   canvas.addEventListener('pointercancel', lift);
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -2245,6 +2342,494 @@ async function renderMap(params, main) {
     await fitAll();
   }
   if (!tiles) loadWorld().then(w => { world = w; redraw(); }).catch(e => { if (e.status !== 401) toast('The map outlines could not be loaded: ' + friendly(e), 'err'); });
+}
+
+// ---------- people ----------
+// The picture of a face: a square cut out of the photo it is in.
+function faceImg(ref, cls) {
+  const img = h('img', { class: cls || 'face', alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' });
+  const path = '/files/' + encodeURIComponent(ref.file) + '/faces/' + encodeURIComponent(ref.face);
+  if (mediaCookie) img.src = API + path;
+  else api('GET', path, undefined, { raw: true }).then(r => r.blob()).then(b => { img.src = URL.createObjectURL(b); }).catch(() => {});
+  return img;
+}
+const picturesText = n => n.toLocaleString() + (n === 1 ? ' picture' : ' pictures');
+
+function personTile(p, onclick) {
+  return h('button', { class: 'person' + (p.name ? '' : ' unnamed'), title: (p.name || 'Not named yet') + ' · ' + picturesText(p.pictures), onclick: onclick || (() => nav('person', { id: p.id })) },
+    p.cover ? faceImg(p.cover) : h('span', { class: 'face' }),
+    h('b', null, p.name || 'Who is this?'),
+    h('small', null, picturesText(p.pictures)));
+}
+
+// A name field that offers the names given so far.
+function nameField(names, value) {
+  const list = h('datalist', { id: 'names-' + Math.random().toString(36).slice(2) }, names.map(n => h('option', { value: n })));
+  const input = h('input', { type: 'text', value: value || '', placeholder: 'Name', autocomplete: 'off', list: list.id, maxlength: '80', 'aria-label': 'Name' });
+  return { input, list };
+}
+
+async function renderPeople(params, main) {
+  let r;
+  try { r = await api('GET', '/people' + (params.get('hidden') ? '?hidden=1' : '')); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    main.replaceChildren(pageHead('People'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+      ? 'People need the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
+      : 'This server is too old for people. Update homebackupd.'));
+    return;
+  }
+  const people = r.people || [];
+  if (!people.length) {
+    main.replaceChildren(pageHead('People'), h('div', { class: 'empty' },
+      !r.enabled && !r.faces ? 'The server groups the faces in your pictures into people once a face service is set up: see "People" in the README, add "faces" to the "search" section of homebackup.json, and restart homebackupd.'
+        : r.left ? 'Looking for faces: ' + r.left.toLocaleString() + ' pictures to go. People appear here as they are found.'
+        : 'No people found in your pictures yet.'));
+    if (r.left) { liveTimer = setInterval(() => { if (!viewer && !document.querySelector('.modal')) route(); }, 15000); }
+    return;
+  }
+  const showHidden = !!params.get('hidden');
+  const named = people.filter(p => p.name && (showHidden || !p.hidden));
+  const unnamed = people.filter(p => !p.name && !p.hidden);
+  const hiddenOnes = showHidden ? people.filter(p => p.hidden) : [];
+  const names = named.map(p => p.name);
+  const BIG = 5; // an unnamed person in fewer pictures is likely a passer-by
+  const ask = unnamed.filter(p => p.pictures >= BIG);
+  const rest = unnamed.filter(p => p.pictures < BIG);
+
+  // "Who is this?": one unnamed person at a time, the one in the most
+  // pictures first.
+  const askBox = h('div');
+  let at = 0;
+  const skipped = new Set();
+  async function showAsk() {
+    while (at < ask.length && skipped.has(ask[at].id)) at++;
+    if (showHidden || at >= ask.length) { askBox.replaceChildren(); return; }
+    const p = ask[at];
+    const { input, list } = nameField(names);
+    const more = h('div', { class: 'ask-faces' });
+    const next = () => { skipped.add(p.id); at++; showAsk(); };
+    const save = async e => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) { input.focus(); return; }
+      try {
+        await api('PATCH', '/people/' + p.id, { name });
+        toast(names.some(n => n.toLowerCase() === name.toLowerCase()) ? 'Added to ' + name : 'Named ' + name, 'ok');
+        route();
+      } catch (err) { toast(friendly(err), 'err'); }
+    };
+    askBox.replaceChildren(h('form', { class: 'card ask', onsubmit: save },
+      h('div', { class: 'ask-face' }, p.cover ? faceImg(p.cover, 'face big') : null),
+      h('div', { class: 'ask-body' },
+        h('h2', null, 'Who is this?'),
+        h('p', { class: 'hint' }, 'In ' + picturesText(p.pictures) + (dateSpan(p.first, p.last) ? ', ' + dateSpan(p.first, p.last) : '') + '. ' +
+          (ask.length - at > 1 ? (ask.length - at - 1).toLocaleString() + ' more to name after this one.' : 'The last one to name.')),
+        more,
+        h('div', { class: 'row' }, input, list,
+          h('button', { type: 'submit', class: 'primary' }, 'Save'),
+          h('button', { type: 'button', onclick: next }, 'Skip'),
+          h('button', { type: 'button', title: 'Do not show this person among the people', onclick: async () => {
+            try { await api('PATCH', '/people/' + p.id, { hidden: true }); p.hidden = true; next(); toast('Hidden. "Show hidden" below brings them back.', 'ok'); }
+            catch (err) { toast(friendly(err), 'err'); }
+          } }, 'Nobody I know'),
+          h('a', { href: '#/person?id=' + p.id, class: 'small' }, 'See the pictures')))));
+    try {
+      const f = await api('GET', '/people/' + p.id + '/faces?order=best&limit=7');
+      if (ask[at] === p) more.replaceChildren((f.faces || []).filter(x => !p.cover || x.id !== p.cover.face).slice(0, 6).map(x => faceImg({ file: x.file, face: x.id })));
+    } catch {}
+    if (window.matchMedia('(min-width: 761px)').matches) input.focus({ preventScroll: true });
+  }
+
+  const grid = list => h('div', { class: 'people-grid' }, list.map(p => personTile(p)));
+  const restBox = h('div');
+  const showRest = () => restBox.replaceChildren(grid(rest));
+  main.replaceChildren(
+    pageHead('People', h('span', { class: 'hint' },
+      people.length.toLocaleString() + (people.length === 1 ? ' person' : ' people') + ' in ' + r.scanned.toLocaleString() + ' pictures' +
+      (r.left ? ' · looking at ' + r.left.toLocaleString() + ' more' : ''))),
+    askBox,
+    named.length ? [h('h3', null, 'Named'), grid(named)] : null,
+    ask.length ? [h('h3', { style: 'margin-top:22px' }, 'Not named yet'), grid(ask)] : null,
+    rest.length ? [h('h3', { style: 'margin-top:22px' }, 'In only a few pictures'), restBox] : null,
+    hiddenOnes.length ? [h('h3', { style: 'margin-top:22px' }, 'Hidden'), grid(hiddenOnes)] : null,
+    h('p', { class: 'hint', style: 'margin-top:22px' },
+      r.hidden ? h('a', { href: showHidden ? '#/people' : '#/people?hidden=1' }, showHidden ? 'Leave the hidden people out' : 'Show hidden (' + r.hidden + ')') : null,
+      r.hidden ? ' · ' : null,
+      'Faces are found and compared on your own computers. Nothing about them leaves home.'));
+  if (rest.length > 12) restBox.replaceChildren(h('button', { onclick: showRest }, 'Show ' + rest.length.toLocaleString() + ' people'));
+  else showRest();
+  showAsk();
+}
+
+// Choosing one of the other people, for merging.
+function pickPerson(title, text, people) {
+  return new Promise(resolve => {
+    const filter = h('input', { type: 'search', placeholder: 'Find by name…', 'aria-label': 'Find by name' });
+    const box = h('div', { class: 'people-grid pick' });
+    const paint = () => {
+      const q = filter.value.trim().toLowerCase();
+      box.replaceChildren(people.filter(p => !q || (p.name || '').toLowerCase().includes(q)).slice(0, 120)
+        .map(p => personTile(p, () => { resolve(p); closeModal(); })));
+    };
+    filter.addEventListener('input', paint);
+    paint();
+    openModal(h('div', null, h('h2', null, title), h('p', { class: 'hint' }, text), filter, box,
+      h('div', { class: 'modal-actions' }, h('button', { onclick: () => { resolve(null); closeModal(); } }, 'Cancel'))),
+      { wide: true, onClose: () => resolve(null) });
+  });
+}
+
+// #/person?id=12 shows the pictures one person is in.
+async function renderPerson(params, main) {
+  const id = params.get('id');
+  let r;
+  try { r = await api('GET', '/people/' + encodeURIComponent(id)); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    main.replaceChildren(pageHead('Person'), h('div', { class: 'empty' }, 'This person is not there any more: perhaps it was merged into another. ', h('a', { href: '#/people' }, 'All people')));
+    return;
+  }
+  const p = r.person;
+  const act = async (fn, done) => { try { await fn(); if (done) toast(done, 'ok'); route(); } catch (e) { toast(friendly(e), 'err'); } };
+  const rename = async () => {
+    const all = await api('GET', '/people').catch(() => ({ people: [] }));
+    const names = (all.people || []).filter(o => o.name && o.id !== p.id).map(o => o.name);
+    const { input, list } = nameField(names, p.name);
+    const name = await new Promise(resolve => {
+      openModal(h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); resolve(input.value.trim()); closeModal(); } },
+        h('h2', null, p.name ? 'Rename' : 'Who is this?'),
+        h('p', { class: 'hint' }, 'A name that another person already has puts the two together.'),
+        input, list,
+        h('div', { class: 'modal-actions' },
+          h('button', { type: 'button', onclick: () => { resolve(null); closeModal(); } }, 'Cancel'),
+          h('button', { type: 'submit', class: 'primary' }, 'Save'))), { onClose: () => resolve(null) });
+      setTimeout(() => { input.focus(); input.select(); }, 0);
+    });
+    if (name == null || name === p.name) return;
+    try {
+      const out = await api('PATCH', '/people/' + p.id, { name });
+      if (out.person && out.person.id !== p.id) { toast('Added to ' + out.person.name, 'ok'); nav('person', { id: out.person.id }); }
+      else route();
+    } catch (e) { toast(friendly(e), 'err'); }
+  };
+  const merge = async () => {
+    const all = await api('GET', '/people?hidden=1');
+    const other = await pickPerson('Merge with…', 'Choose the group of pictures that shows the same person as this one.', (all.people || []).filter(o => o.id !== p.id));
+    if (!other) return;
+    act(() => api('POST', '/people/' + p.id + '/merge', { from: [other.id] }), 'Merged');
+  };
+
+  // Taking faces out that are somebody else's.
+  const review = async () => {
+    const f = await api('GET', '/people/' + p.id + '/faces?limit=1000');
+    const chosen = new Set();
+    const count = h('span', { class: 'hint' });
+    const paint = () => { count.textContent = chosen.size ? chosen.size + ' chosen' : 'Click the faces that are not ' + (p.name || 'this person') + '.'; out.disabled = !chosen.size; };
+    const out = h('button', { class: 'primary', onclick: async () => {
+      try {
+        await api('POST', '/faces/move', { faces: [...chosen], person: 'none' });
+        closeModal(); toast('Taken out', 'ok'); route();
+      } catch (e) { toast(friendly(e), 'err'); }
+    } }, 'Not this person');
+    const tiles = (f.faces || []).map(x => {
+      const b = h('button', { class: 'face-pick', type: 'button', onclick: () => { if (chosen.has(x.id)) chosen.delete(x.id); else chosen.add(x.id); b.classList.toggle('on', chosen.has(x.id)); paint(); } },
+        faceImg({ file: x.file, face: x.id }));
+      return b;
+    });
+    paint();
+    openModal(h('div', null, h('h2', null, 'Faces of ' + (p.name || 'this person')),
+      h('p', { class: 'hint' }, f.total.toLocaleString() + ' faces, the doubtful ones first.' + (f.total > tiles.length ? ' The first ' + tiles.length + ' are shown.' : '')),
+      h('div', { class: 'face-grid' }, tiles),
+      h('div', { class: 'modal-actions' }, count, h('span', { class: 'grow' }), h('button', { onclick: closeModal }, 'Close'), out)), { wide: true });
+  };
+
+  const same = (r.maybeSame || []);
+  const sameBox = h('div');
+  const paintSame = () => sameBox.replaceChildren(same.length ? h('div', { class: 'card same' },
+    h('h3', null, 'The same person?'),
+    h('div', { class: 'same-row' }, same.map(o => h('div', { class: 'same-one' },
+      h('a', { href: '#/person?id=' + o.id, title: 'See the pictures' }, o.cover ? faceImg(o.cover) : null),
+      h('div', null, h('b', null, o.name || 'Not named'), h('div', { class: 'hint small' }, picturesText(o.pictures))),
+      h('div', { class: 'row' },
+        h('button', { class: 'small primary', onclick: () => act(() => api('POST', '/people/' + p.id + '/merge', { from: [o.id] }), 'Merged') }, 'Yes'),
+        h('button', { class: 'small', onclick: async () => {
+          try { await api('POST', '/people/' + p.id + '/different', { other: o.id }); same.splice(same.indexOf(o), 1); paintSame(); }
+          catch (e) { toast(friendly(e), 'err'); }
+        } }, 'No')))))) : null);
+  paintSame();
+
+  const items = [];
+  const grid = h('div', { class: 'tl-grid pg' });
+  const more = h('div', { class: 'more-row' });
+  const holder = h('div');
+  const sel = selectionFor(grid, holder, () => p.name || 'Person');
+  const span = dateSpan(p.first, p.last);
+  main.replaceChildren(
+    h('div', { class: 'page-head person-head' },
+      h('div', { class: 'row' }, p.cover ? faceImg(p.cover, 'face head') : null,
+        h('div', null, h('h1', null, p.name || 'Who is this?'),
+          h('div', { class: 'hint' }, picturesText(p.pictures) + (span ? ' · ' + span : '') + (p.hidden ? ' · hidden' : '')))),
+      h('div', { class: 'row' },
+        h('button', { class: p.name ? 'small' : 'small primary', onclick: rename }, p.name ? 'Rename' : 'Name'),
+        h('button', { class: 'small', onclick: () => merge().catch(e => toast(friendly(e), 'err')) }, 'Merge with…'),
+        h('button', { class: 'small', onclick: () => review().catch(e => toast(friendly(e), 'err')) }, 'Review faces'),
+        h('button', { class: 'small', onclick: () => act(() => api('PATCH', '/people/' + p.id, { hidden: !p.hidden })) }, p.hidden ? 'Show among people' : 'Hide'),
+        h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
+        h('a', { href: '#/people', class: 'small' }, '← People'))),
+    sameBox, holder, grid, more);
+  const load = async () => {
+    more.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    const ph = await api('GET', '/people/' + p.id + '/photos?limit=300&offset=' + items.length);
+    const from = items.length;
+    items.push(...(ph.items || []));
+    grid.append(...photoTiles(items, from));
+    sel.paint();
+    more.replaceChildren(items.length < ph.total ? h('button', { onclick: () => load().catch(e => toast(friendly(e), 'err')) }, 'Show more (' + (ph.total - items.length).toLocaleString() + ' left)') : '');
+  };
+  await load();
+}
+
+// The faces in a picture, for the viewer's info panel.
+function facesRow(info, go) {
+  const faces = info.faces || [];
+  if (!faces.length) return null;
+  const file = info.file.id;
+  return h('div', { class: 'pv-faces' }, faces.map(f => {
+    const p = f.person;
+    const who = async () => {
+      if (p) { go('person', { id: p.id }); return; }
+      const name = await promptBox('Who is this?', 'Name');
+      if (!name) return;
+      try {
+        const made = await api('POST', '/faces/move', { faces: [f.id], person: 'new' });
+        await api('PATCH', '/people/' + made.person.id, { name });
+        toast('Named ' + name, 'ok');
+      } catch (e) { toast(friendly(e), 'err'); }
+    };
+    return h('button', { class: 'pv-face', title: p ? (p.name || 'Not named yet') + ': see every picture' : 'Give this face a name', onclick: who },
+      faceImg({ file, face: f.id }), h('span', null, p && p.name ? p.name : '?'));
+  }));
+}
+
+// ---------- summary ----------
+// One tooltip for every chart: it follows the pointer over a mark.
+let vizTip = null;
+function tip(el, text) {
+  const show = e => {
+    if (!vizTip) { vizTip = h('div', { class: 'viz-tip', role: 'tooltip' }); document.body.append(vizTip); }
+    vizTip.replaceChildren(...[].concat(typeof text === 'function' ? text() : text));
+    vizTip.style.display = 'block';
+    const r = vizTip.getBoundingClientRect();
+    vizTip.style.left = Math.max(6, Math.min(window.innerWidth - r.width - 6, e.clientX - r.width / 2)) + 'px';
+    vizTip.style.top = (e.clientY - r.height - 14 < 6 ? e.clientY + 18 : e.clientY - r.height - 14) + 'px';
+  };
+  el.addEventListener('pointerenter', show);
+  el.addEventListener('pointermove', show);
+  el.addEventListener('pointerleave', () => { if (vizTip) vizTip.style.display = 'none'; });
+  el.addEventListener('focus', () => { const r = el.getBoundingClientRect(); show({ clientX: r.left + r.width / 2, clientY: r.top }); });
+  el.addEventListener('blur', () => { if (vizTip) vizTip.style.display = 'none'; });
+  return el;
+}
+const tipLine = (label, value) => h('div', null, h('b', null, value), ' ', label);
+// A round number at or above v for the top of an axis.
+function niceTop(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+const compact = n => n >= 10000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : n.toLocaleString();
+
+// Columns over a baseline: one or two series stacked, with a few grid lines.
+function columns(rows, { series, height = 180, every = 1, onclick }) {
+  const top = niceTop(Math.max(1, ...rows.map(r => r.values.reduce((a, b) => a + b, 0))));
+  const plot = h('div', { class: 'cols', style: 'height:' + height + 'px' });
+  for (const f of [0.5, 1]) plot.append(h('div', { class: 'cols-line', style: 'bottom:' + (f * 100) + '%' }, h('span', null, compact(top * f))));
+  const bars = h('div', { class: 'cols-bars' });
+  rows.forEach((r, i) => {
+    const total = r.values.reduce((a, b) => a + b, 0);
+    const col = h('button', { class: 'col', type: 'button', 'aria-label': r.label + ': ' + total.toLocaleString(), onclick: onclick ? () => onclick(r) : null },
+      h('div', { class: 'col-stack' }, r.values.map((v, k) => v ? h('div', { class: 'col-seg s' + (k + 1), style: 'height:' + Math.max(v / top * 100, 0.8) + '%' }) : null).reverse()),
+      h('span', { class: 'col-label' }, i % every === 0 ? r.short || r.label : ''));
+    if (!onclick) col.classList.add('still');
+    tip(col, () => [h('div', { class: 'viz-tip-title' }, r.label),
+      ...r.values.map((v, k) => series.length > 1 ? h('div', null, h('i', { class: 'key s' + (k + 1) }), h('b', null, v.toLocaleString()), ' ', series[k]) : tipLine(series[0], v.toLocaleString())),
+      series.length > 1 ? tipLine('in all', total.toLocaleString()) : null].filter(Boolean));
+    bars.append(col);
+  });
+  plot.append(bars);
+  return h('div', { class: 'viz' },
+    series.length > 1 ? h('div', { class: 'legend' }, series.map((s, k) => h('span', null, h('i', { class: 'key s' + (k + 1) }), s))) : null,
+    plot);
+}
+
+// Rows of horizontal bars with the value at the end.
+function barList(rows, onclick, wide) {
+  const top = Math.max(1, ...rows.map(r => r.count));
+  return h('div', { class: 'bars' + (wide ? ' wide' : '') }, rows.map(r => {
+    const row = h(onclick ? 'button' : 'div', { class: 'bar-row', type: onclick ? 'button' : null, onclick: onclick ? () => onclick(r) : null },
+      h('span', { class: 'bar-name', title: r.title || r.name }, r.name),
+      h('span', { class: 'bar-track' }, h('span', { class: 'bar-fill', style: 'width:' + Math.max(r.count / top * 100, 1) + '%' })),
+      h('span', { class: 'bar-value' }, r.count.toLocaleString()));
+    return row;
+  }));
+}
+
+// Months as a grid, a row per year: the darker, the more pictures.
+function monthGrid(months) {
+  const by = new Map(months.map(m => [m.name, m.count]));
+  const years = [...new Set(months.map(m => m.name.slice(0, 4)))].sort().reverse();
+  const top = Math.max(1, ...months.map(m => m.count));
+  const names = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(undefined, { month: 'short' }));
+  const level = n => n ? 1 + Math.min(4, Math.floor(Math.sqrt(n / top) * 4.999)) : 0; // by area: a few busy months do not wash out the rest
+  const grid = h('div', { class: 'heat' }, h('span'), names.map(n => h('span', { class: 'heat-head' }, n[0])));
+  for (const y of years) {
+    grid.append(h('span', { class: 'heat-year' }, y));
+    for (let m = 1; m <= 12; m++) {
+      const key = y + '-' + String(m).padStart(2, '0'), n = by.get(key) || 0;
+      const cell = h(n ? 'button' : 'span', { class: 'heat-cell l' + level(n), type: n ? 'button' : null, 'aria-label': names[m - 1] + ' ' + y + ': ' + n.toLocaleString(), onclick: n ? () => nav('photos', { at: key }) : null });
+      tip(cell, () => [h('div', { class: 'viz-tip-title' }, names[m - 1] + ' ' + y), tipLine(n === 1 ? 'picture' : 'pictures', n.toLocaleString())]);
+      grid.append(cell);
+    }
+  }
+  return h('div', { class: 'viz' }, grid,
+    h('div', { class: 'legend heat-legend' }, 'Fewer', [1, 2, 3, 4, 5].map(l => h('i', { class: 'heat-cell l' + l })), 'More'));
+}
+
+// A small map of the world with the countries and towns there are pictures
+// from. It is a picture, not a map to move about in: a click opens the map.
+function miniMap(places) {
+  const canvas = h('canvas', { class: 'mini-map', role: 'img', 'aria-label': 'The world, with the places your pictures were taken in' });
+  const wrap = h('a', { class: 'mini-map-wrap map-wrap', href: '#/map?show=places', title: 'Open the map' }, canvas);
+  const visited = new Set((places.countries || []).map(c => c.cc));
+  const towns = (places.towns || []).filter(t => t.lat != null);
+  let world = null;
+  const draw = () => {
+    const r = wrap.getBoundingClientRect();
+    if (!r.width) return;
+    const dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const css = getComputedStyle(wrap), color = n => css.getPropertyValue(n).trim();
+    ctx.fillStyle = color('--map-sea'); ctx.fillRect(0, 0, W, H);
+    // The world from 72° north to 56° south.
+    const y0 = mercY(72), y1 = mercY(-56), S = Math.min(W, H / (y1 - y0)), ox = (W - S) / 2, oy = (H - S * (y1 - y0)) / 2;
+    const X = x => ox + x * S, Y = y => oy + (y - y0) * S;
+    if (world) {
+      for (const pass of [false, true]) {
+        ctx.beginPath();
+        for (const l of world.land) {
+          if (visited.has(l.code) !== pass) continue;
+          for (const ring of l.rings) {
+            ctx.moveTo(X(ring[0]), Y(ring[1]));
+            for (let i = 2; i < ring.length; i += 2) ctx.lineTo(X(ring[i]), Y(ring[i + 1]));
+            ctx.closePath();
+          }
+        }
+        ctx.fillStyle = color(pass ? '--map-visited' : '--map-land'); ctx.fill('evenodd');
+        ctx.lineWidth = 0.6; ctx.strokeStyle = color('--map-border'); ctx.stroke();
+      }
+    }
+    for (const t of towns.slice().sort((a, b) => b.count - a.count)) {
+      const rad = Math.max(2.2, Math.min(6, 1.6 + Math.sqrt(t.count) * 0.12));
+      ctx.beginPath(); ctx.arc(X(mercX(t.lon)), Y(mercY(t.lat)), rad, 0, 2 * Math.PI);
+      ctx.fillStyle = color('--map-dot'); ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = color('--map-land'); ctx.stroke();
+    }
+  };
+  loadWorld().then(w => { world = w; draw(); }).catch(() => {});
+  const ro = new ResizeObserver(draw);
+  ro.observe(wrap);
+  onLeave(() => ro.disconnect());
+  return wrap;
+}
+
+async function renderSummary(params, main) {
+  let s;
+  try { s = await api('GET', '/summary'); }
+  catch (e) {
+    if (e.status !== 404) throw e;
+    main.replaceChildren(pageHead('Summary'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+      ? 'The summary needs the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
+      : 'This server is too old for the summary. Update homebackupd.'));
+    return;
+  }
+  if (!s.pictures) { main.replaceChildren(pageHead('Summary'), h('div', { class: 'empty' }, 'No photos yet.')); return; }
+  const places = await api('GET', '/places?limit=2000').catch(() => ({}));
+  const first = wallDate(s.first), last = wallDate(s.last);
+  const longDate = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  const dayDate = k => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10));
+  const years = first && last ? last.getFullYear() - first.getFullYear() + 1 : 0;
+  const hours = Math.round(s.videoSeconds / 3600);
+  const stat = (value, label, sub, href) => h(href ? 'a' : 'div', { class: 'stat', href },
+    h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-label' }, label), sub ? h('div', { class: 'stat-sub' }, sub) : null);
+  const card = (title, sub, ...body) => h('section', { class: 'card sum-card' }, h('h2', null, title), sub ? h('p', { class: 'hint' }, sub) : null, body);
+
+  const weekdays = Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(undefined, { weekday: 'short' })); // 1 Jan 2024 was a Monday
+  const busiestDay = s.weekdays.indexOf(Math.max(...s.weekdays)), busiestHour = s.hours.indexOf(Math.max(...s.hours));
+  const hourName = hh => new Date(2000, 0, 1, hh).toLocaleTimeString(undefined, { hour: 'numeric' });
+  const kinds = [['photo', 'Photos of the world'], ['screenshot', 'Screenshots'], ['document', 'Documents'], ['other', 'Other'], ['', 'Not described yet']]
+    .map(([k, name]) => ({ name, count: (s.kinds || {})[k] || 0 })).filter(k => k.count);
+  const unplaced = s.pictures - s.located;
+
+  main.replaceChildren(
+    pageHead('Summary', h('span', { class: 'hint' }, first && last ? longDate(first) + ' – ' + longDate(last) : '')),
+    h('div', { class: 'stats' },
+      stat(s.pictures.toLocaleString(), 'pictures', s.photos.toLocaleString() + ' photos · ' + s.videos.toLocaleString() + ' videos', '#/photos'),
+      stat(years ? String(years) : '–', years === 1 ? 'year' : 'years', s.days.toLocaleString() + ' days with pictures'),
+      stat(String(s.countries), s.countries === 1 ? 'country' : 'countries', s.towns.toLocaleString() + ' towns', '#/map?show=places'),
+      s.peopleCount ? stat(s.peopleCount.toLocaleString(), s.peopleCount === 1 ? 'person' : 'people', 'found in your pictures', '#/people') : null,
+      stat(fmtBytes(s.bytes), 'on disk', hours >= 1 ? hours.toLocaleString() + (hours === 1 ? ' hour' : ' hours') + ' of video' : Math.round(s.videoSeconds / 60) + ' minutes of video')),
+
+    h('div', { class: 'sum-grid' },
+      card('Through the years', 'How many pictures each year has. Click a year to open it in the timeline.',
+        columns(s.years.map(y => ({ label: String(y.year), short: s.years.length > 14 ? "'" + String(y.year).slice(2) : String(y.year), values: [y.photos, y.videos], year: y.year })),
+          { series: ['photos', 'videos'], onclick: r => nav('photos', { at: r.year + '-12' }) })),
+      card('Month by month', 'Each square is a month. Click one to open it.', monthGrid(s.months)),
+
+      card('Where', s.located.toLocaleString() + ' pictures have a place' + (unplaced ? '; ' + unplaced.toLocaleString() + ' do not' : '') + '.',
+        miniMap(places),
+        h('div', { class: 'facts' },
+          s.home ? h('div', null, h('b', null, s.home.label), h('span', null, 'where most pictures were taken')) : null,
+          s.farthest ? h('div', null, h('b', null, s.farthest.label), h('span', null, 'farthest from there: ' + Math.round(s.farthestKm).toLocaleString() + ' km')) : null),
+        h('div', { class: 'two' },
+          h('div', null, h('h3', null, 'Countries'), barList(s.topCountries.slice(0, 8).map(c => ({ name: c.label, count: c.count, key: c.key })), r => nav('place', { key: r.key }))),
+          h('div', null, h('h3', null, 'Towns'), barList(s.topTowns.slice(0, 8).map(c => ({ name: c.name, title: c.label, count: c.count, key: c.key })), r => nav('place', { key: r.key })))),
+        h('p', { style: 'margin:12px 0 0' }, h('a', { href: '#/map?show=places' }, 'Open the map of places →'))),
+
+      s.people.length ? card('Who', 'The people in the most pictures.',
+        h('div', { class: 'people-grid' }, s.people.map(p => personTile(p))),
+        h('p', { style: 'margin:12px 0 0' }, h('a', { href: '#/people' }, 'All people →'))) : null,
+
+      card('When', 'Most pictures are taken on ' + new Date(2024, 0, 1 + busiestDay).toLocaleDateString(undefined, { weekday: 'long' }) + 's, and around ' + hourName(busiestHour) + '.',
+        h('div', { class: 'two' },
+          h('div', null, h('h3', null, 'Day of the week'), columns(s.weekdays.map((n, i) => ({ label: new Date(2024, 0, 1 + i).toLocaleDateString(undefined, { weekday: 'long' }), short: weekdays[i], values: [n] })), { series: ['pictures'], height: 130 })),
+          h('div', null, h('h3', null, 'Hour of the day'), columns(s.hours.map((n, i) => ({ label: hourName(i) + ' – ' + hourName((i + 1) % 24), short: hourName(i).replace(/\s/g, '').toLowerCase(), values: [n] })), { series: ['pictures'], height: 130, every: 6 })))),
+
+      card('What', 'What the pictures show, as the model described them. Click a word to see its pictures.',
+        s.tags.length ? wordCloudBox(s.tags) : h('p', { class: 'hint' }, 'Nothing is described yet.'),
+        kinds.length > 1 ? [h('h3', { style: 'margin-top:14px' }, 'Kinds of pictures'), barList(kinds)] : null),
+
+      s.cameras.length ? card('With what', 'The cameras the pictures were taken with.',
+        barList(s.cameras.slice(0, 8).map(c => ({ name: c.name, count: c.count })), r => nav('search', { q: r.name }))) : null,
+
+      card('Records', null,
+        h('div', { class: 'facts' },
+          s.streak && s.streak.days > 1 ? h('div', null, h('b', null, s.streak.days + ' days in a row'), h('span', null, 'the longest run with pictures every day, ' + longDate(dayDate(s.streak.from)) + ' – ' + longDate(dayDate(s.streak.to)))) : null,
+          s.live ? h('div', null, h('b', null, s.live.toLocaleString() + ' Live Photos'), h('span', null, 'photos that move')) : null,
+          s.stacks ? h('div', null, h('b', null, s.stacks.toLocaleString() + ' stacks'), h('span', null, 'groups of similar pictures taken moments apart')) : null),
+        s.busiest.length ? [h('h3', { style: 'margin-top:14px' }, 'The busiest days'),
+          barList(s.busiest.map(d => ({ name: longDate(dayDate(d.day)) + (d.place ? ' · ' + d.place : ''), count: d.count, day: d.day })), r => nav('photos', { at: r.day.slice(0, 7) }), true)] : null)));
+}
+
+// The word cloud needs to know its width, so it is made once it is on the page.
+function wordCloudBox(tags) {
+  const box = h('div', { class: 'cloud-holder' });
+  const fill = () => { const w = box.getBoundingClientRect().width; if (w) box.replaceChildren(wordCloud(tags, w)); };
+  requestAnimationFrame(fill);
+  return box;
 }
 
 // ---------- devices ----------

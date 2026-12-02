@@ -541,7 +541,7 @@ const guessBatch = 200
 // say so and that the pictures around them do not place. It returns how
 // many it asked about.
 func (ix *Indexer) GuessPlaces(ctx context.Context) (int, error) {
-	if ix.Service == nil {
+	if ix.Service == nil || ix.NoPlaceGuesses {
 		return 0, nil
 	}
 	snap, err := ix.Index.snapshot(ctx)

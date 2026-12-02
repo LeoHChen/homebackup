@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
 	model TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (a, b)
 );
-` + guessSchema
+` + guessSchema + peopleSchema
 
 // maxAttempts is how often a file that the model cannot describe is retried.
 const maxAttempts = 3
@@ -116,6 +116,8 @@ type Index struct {
 	mu     sync.Mutex
 	loaded snapshotKey
 	snap   *snapshot
+
+	people peopleCache
 }
 
 // snapshot is the in-memory form of the index used for ranking.

@@ -43,6 +43,8 @@ func (s *Server) timelineRoutes(mux *http.ServeMux) {
 	h("GET /api/v1/files/{id}/info", s.fileInfo)
 	h("POST /api/v1/session", s.mediaSession)
 	s.placeRoutes(mux)
+	s.peopleRoutes(mux)
+	s.summaryRoutes(mux)
 }
 
 func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Library, bool) {
@@ -137,6 +139,9 @@ type FileInfoJSON struct {
 	People   []string `json:"people,omitempty"`
 	Favorite bool     `json:"favorite,omitempty"`
 	From     string   `json:"from,omitempty"`
+	// Faces are the faces found in the picture, from left to right, with
+	// whose they are where that is known.
+	Faces []FaceJSON `json:"faces,omitempty"`
 	// Live is the video half of a Live Photo.
 	Live *FileJSON `json:"live,omitempty"`
 	// Stack is set when similar pictures were taken moments apart.
@@ -183,6 +188,7 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 				j := fileJSON(*it.Live)
 				out.Live = &j
 			}
+			out.Faces = s.facesIn(r, it.File.SHA256, lib)
 		}
 	}
 	if m == nil {
