@@ -17,11 +17,21 @@ your own Mac mini, Raspberry Pi, or PC, and comes with iPhone and Mac apps.
 - **Manage it from a browser:** a dashboard on the server shows storage,
   backups, devices, photos, trash and history, recent activity, and hands
   out pairing codes for new devices.
+- **Your own photo library:** one timeline of every picture from every
+  source, a full-window viewer, and similar shots taken moments apart shown
+  as one stack.
 - **Find photos by describing them:** with a model server of your own on
   the home network, every photo and video gets a caption and tags, and you
   search in plain language ("kids at the beach", "receipt").
+- **Places and people:** pictures are sorted by country and town and drawn
+  on a world map that works offline; faces are grouped into people that you
+  name, and a Summary page shows the library in numbers.
+- **Share albums:** send a view-only link to pictures you pick, limited by
+  end date, PIN, or e-mail address.
 
-Status: early (v0.2.0). Keep your cloud accounts while you try it.
+Status: early (v0.3.0). Keep your cloud accounts while you try it. What
+changed in each version is in the
+[release notes](https://github.com/LeoHChen/homebackup/releases).
 
 ## Contents
 
@@ -34,8 +44,11 @@ Status: early (v0.2.0). Keep your cloud accounts while you try it.
 7. [Install the apps and pair them](#install-the-apps-and-pair-them)
 8. [Back up Google Drive](#google-drive-setup)
 9. [Import Google Photos](#google-photos-import-takeout)
-10. [Search photos by description](#search-photos-by-description)
-11. [Share albums](#share-albums)
+10. [Search photos by description](#search-photos-by-description):
+    [timeline](#the-photos-timeline), [places and the map](#places-and-the-map),
+    [people](#people), [summary](#summary)
+11. [Share albums](#share-albums) and
+    [reaching the server from the internet](#reach-the-server-from-the-internet-cloudflare-tunnel-and-access)
 12. [Update, roll back, uninstall](#update-roll-back-uninstall)
 13. [Troubleshooting](#troubleshooting)
 14. [Build from source](#build-from-source)
@@ -76,7 +89,7 @@ Download the archive for your server from the
 For example, on a Mac with Apple silicon:
 
 ```sh
-V=v0.2.0
+V=v0.3.0
 curl -LO https://github.com/LeoHChen/homebackup/releases/download/$V/homebackupd-$V-darwin-arm64.tar.gz
 curl -LO https://github.com/LeoHChen/homebackup/releases/download/$V/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -85,6 +98,10 @@ mkdir -p ~/homebackup/bin
 cp homebackupd-$V-darwin-arm64/homebackupd ~/homebackup/bin/
 ~/homebackup/bin/homebackupd -version
 ```
+
+Each archive holds the server, this README, an example configuration, the
+service file for its system, and a `faces` folder with the optional
+[face service](#people).
 
 If you download with a browser on macOS, Gatekeeper may block the binary.
 Clear the download flag with
@@ -192,7 +209,7 @@ Check from another computer on the network:
 
 ```sh
 curl -k https://<server-name>.local:8420/api/v1/health
-# {"certFingerprint":"7f3c09d2...","status":"ok","version":"v0.2.0"}
+# {"certFingerprint":"7f3c09d2...","status":"ok","version":"v0.3.0"}
 ```
 
 To use another certificate (for example from `tailscale cert`), set
@@ -263,9 +280,11 @@ The Google backups are read-only.
 For a step-by-step install on another Mac, including checks you can hand to
 an assistant, see [docs/mac-client-setup.md](docs/mac-client-setup.md).
 
-- **Download:** `HomeBackup-<version>-macOS.zip` from the release, if one is
-  attached. Unzip it, move **HomeBackup** to Applications, and open it. The
-  icon appears in the menu bar.
+- **Download:** `HomeBackup-<version>-macOS.zip` from the
+  [latest release](https://github.com/LeoHChen/homebackup/releases/latest).
+  The Mac app has not changed since 0.2.0, so the file keeps that number.
+  Unzip it, move **HomeBackup** to Applications, and open it. The icon
+  appears in the menu bar.
 - **Build from source:** this needs Xcode 16 or newer and an Apple developer
   account.
 
@@ -527,10 +546,12 @@ With a face service running beside it, the server finds the faces in your
 pictures and groups them into people, the way a phone's photo app does.
 You say who they are.
 
-**Set it up** once: install the small face service in
-[tools/faces](tools/faces/README.md) (Python and two model files, about
-190 MB; the models are licensed for non-commercial use), then add its
-address to the `search` section and restart `homebackupd`:
+**Set it up** once: install the small face service (Python and two model
+files, about 190 MB; the models are licensed for non-commercial use). It
+is in the `faces` folder of the release archive and in
+[tools/faces](tools/faces/README.md) of the repository, with its own
+instructions. Then add its address to the `search` section and restart
+`homebackupd`:
 
 ```json
 "search": { "...": "...", "faces": "http://127.0.0.1:8421" }
@@ -738,6 +759,13 @@ which a tunnel does not present.
 After an update, a dashboard page that is open says so and offers to
 reload; a page opened afterwards always gets the new version.
 
+Read the [release notes](https://github.com/LeoHChen/homebackup/releases)
+of the version you install first. Put the new binary in place **before**
+you add settings it introduced to `homebackup.json`: the server does not
+start with a setting it does not know, so an older binary cannot run with
+a newer configuration. Keep a copy of the configuration that goes with
+the binary you may roll back to.
+
 **Update (macOS):**
 
 ```sh
@@ -802,19 +830,22 @@ make test
 cd apple/HomeBackupKit && swift test   # Swift client library (macOS)
 ```
 
-To release, push a tag such as `v0.1.0`. The
-[release workflow](.github/workflows/release.yml) builds every platform and
-publishes the archives and `SHA256SUMS`.
+To release, write the notes in `docs/releases/<tag>.md`, then push a tag
+such as `v0.3.0`. The [release workflow](.github/workflows/release.yml)
+builds every platform and publishes the archives and `SHA256SUMS` with
+those notes.
 
 Layout:
 
 ```
 cmd/homebackupd/   server daemon
-internal/          api, catalog (SQLite), engine, store, sources, thumbs, tlsutil, discovery, web (dashboard), logbuf
+internal/          api, catalog (SQLite), engine, store, sources, thumbs, search (index, people), places, meta, web (dashboard), and more
 apple/             HomeBackupKit (Swift library), iPhone app, File Provider, Mac app
 deploy/            macOS LaunchAgent, Linux systemd unit
+tools/faces/       optional face service for People (Python)
 api/openapi.yaml   API specification
 docs/design.md     design document
+docs/releases/     release notes
 ```
 
 ## API

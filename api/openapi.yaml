@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: homebackup API
-  version: 0.1.0
+  version: 0.3.0
   description: |
     HTTP API of homebackupd, used by the iPhone and Mac apps, the web
     dashboard served at `/`, and the CLI. Devices pair with a 6-digit code
