@@ -107,6 +107,10 @@ type Search struct {
 	EmbedModel  string `json:"embedModel"`
 	// Workers is how many photos are described at once (default 2).
 	Workers int `json:"workers,omitempty"`
+	// GuessPlaces lets the vision model say where a picture was taken when
+	// the file does not record it (default true). Its answers are shown
+	// as guesses.
+	GuessPlaces *bool `json:"guessPlaces,omitempty"`
 }
 
 // TLS configures HTTPS.

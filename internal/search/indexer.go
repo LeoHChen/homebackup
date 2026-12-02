@@ -26,6 +26,9 @@ type Indexer struct {
 	Log    *slog.Logger
 	// Workers is how many files are described at once (default 2).
 	Workers int
+	// Service gives the library, for asking the model where pictures were
+	// taken that do not say so. Without it that is not done.
+	Service *Service
 
 	mu       sync.Mutex
 	cursors  map[string]int64
@@ -77,6 +80,12 @@ func (ix *Indexer) Run(ctx context.Context) {
 			if _, err := ix.JudgePairs(ctx); err != nil && ctx.Err() == nil {
 				// Those pictures stay unstacked until the model has seen them.
 				ix.Log.Warn("photo index: cannot compare similar pictures, will retry", "err", err)
+			}
+			if n, err := ix.GuessPlaces(ctx); err != nil && ctx.Err() == nil {
+				// Those pictures stay without a place until the model answers.
+				ix.Log.Warn("photo index: cannot ask where pictures were taken, will retry", "err", err)
+			} else if n == guessBatch {
+				wait = time.Second // more to ask about, after a look for new pictures
 			}
 		}
 		select {

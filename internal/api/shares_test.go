@@ -19,7 +19,7 @@ type catalogShare = catalog.Share
 
 func newTestServerWithUI(t *testing.T) string {
 	t.Helper()
-	s := &Server{Version: "test", Tokens: StaticTokens{"secret"}, UI: web.Handler(), Status: func() Status { return Status{} }}
+	s := &Server{Version: "test", Tokens: StaticTokens{"secret"}, UI: web.Handler("test"), Status: func() Status { return Status{} }}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return ts.URL

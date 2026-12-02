@@ -170,8 +170,22 @@ func (l *Library) place(where func(*Meta) *places.Place) {
 	}
 }
 
-// Located is how many pictures record where they were taken.
+// Located is how many pictures have a place, guessed ones included.
 func (l *Library) Located() int { return len(l.located) }
+
+// Guessed is how many of them have it from the pictures around them or
+// from the model, rather than from the file.
+func (l *Library) Guessed() (nearby, model int) {
+	for _, pt := range l.located {
+		switch pt.it.PlaceFrom {
+		case PlaceFromNearby:
+			nearby++
+		case PlaceFromModel:
+			model++
+		}
+	}
+	return nearby, model
+}
 
 // Group returns the place group with the given key, or nil.
 func (l *Library) Group(key string) *PlaceGroup { return l.groups[key] }

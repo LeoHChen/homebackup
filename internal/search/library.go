@@ -50,9 +50,17 @@ type Item struct {
 	// Origin is what the place the file came from knew about it (a
 	// description, albums, people), or nil.
 	Origin *catalog.Origin
-	// Place is where it was taken, when the file records its coordinates
-	// and they are near a known town or inside a country.
-	Place *places.Place
+	// Place is where it was taken: a known town, or at least a country.
+	// PlaceFrom says how that is known (PlaceFromFile and so on; "" when
+	// it is not known), PlaceWhy what the model recognised, and PlaceSure
+	// whether it recognised the place or only found it to fit the day.
+	Place     *places.Place
+	PlaceFrom string
+	PlaceWhy  string
+	PlaceSure bool
+	// PlaceIdea is where the model thinks it was taken when nothing else
+	// in the library supports that; the picture then has no Place.
+	PlaceIdea *PlaceIdea
 	// Live is the video half of a Live Photo.
 	Live *catalog.File
 	// Stack is set for a picture in a stack of similar ones. Tile is false
@@ -236,13 +244,10 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			continue
 		}
 		it := &Item{File: f, Copies: 1, Meta: snap.metas[f.SHA256], Origin: origins[f.SHA256]}
-		if o := it.Origin; o != nil && o.HasGPS && (it.Meta == nil || !it.Meta.HasGPS) {
-			m := Meta{Bytes: f.Size, Video: thumbs.Kind(f.Name()) == "video"}
-			if it.Meta != nil {
-				m = *it.Meta
-			}
-			m.HasGPS, m.Lat, m.Lon = true, o.Lat, o.Lon
-			it.Meta = &m
+		if it.Meta != nil && it.Meta.HasGPS {
+			it.PlaceFrom = PlaceFromFile
+		} else if o := it.Origin; o != nil && o.HasGPS {
+			it.withPlace(o.Lat, o.Lon, PlaceFromSource, "")
 		}
 		if d := snap.bySHA[f.SHA256]; d != nil {
 			it.Stack = d.stack
@@ -322,6 +327,10 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			lib.Months[len(lib.Months)-1].Count++
 		}
 	}
+	// Pictures that do not say where they were taken: from those taken
+	// around the same time, else what the model made of them.
+	borrowPlaces(lib.Items)
+	applyGuesses(lib.Items, snap.guesses, where)
 	lib.place(where)
 	return lib
 }

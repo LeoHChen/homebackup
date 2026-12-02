@@ -487,6 +487,36 @@ Far from any town (a desert, a mountain range) a picture gets only its
 country; on the open sea, nothing. The nearest town is sometimes a suburb
 or a ward of the city you would name; search reaches across those.
 
+**Pictures that do not say where they were taken** (a camera without a
+receiver, a picture that came through a chat) get a place by a guess, in
+two ways, and the viewer says which:
+
+- **From the pictures around them.** A camera's picture taken within 15
+  minutes of a phone's picture was taken where the phone was; so was one
+  taken between two phone pictures, up to three hours from each, that
+  were themselves taken within 25 km of each other. No model is involved.
+  Screenshots and saved pictures are left out: they were not "taken"
+  where the phone happened to be.
+- **From the picture itself.** The vision model is shown each remaining
+  photo and asked where it was taken, together with where your other
+  pictures of that day were. It must name what it recognises (a landmark,
+  a sign), or say that the picture fits the day's places, or say that it
+  cannot tell, which is what it answers for most pictures. This runs in
+  the background after the descriptions.
+
+A model names the wrong place now and then (in one test on a real
+library, for 16 of 100 places it named), mostly a place the owner has
+never been. So its answer puts a picture on the map only where your
+library agrees: other pictures of those days were taken there, or at
+least three pictures were taken within 80 km at any time. That left 7
+wrong in 100 in the same test. Any other answer is shown in the viewer as
+an idea ("Perhaps Lisbon, Portugal") and used for nothing else.
+
+To see how well your model does, run
+`homebackupd -config <file> place-check 300`: it shows the model 300
+pictures that do record their place, tells it nothing, and compares.
+`"guessPlaces": false` in the `search` section turns the model's part off.
+
 ### Ask in your own words
 
 A search of three words or more is first read by the vision model, which
@@ -643,6 +673,9 @@ which a tunnel does not present.
 
 ## Update, roll back, uninstall
 
+After an update, a dashboard page that is open says so and offers to
+reload; a page opened afterwards always gets the new version.
+
 **Update (macOS):**
 
 ```sh
@@ -795,9 +828,10 @@ first, with a tile count each; `GET /api/v1/timeline/2024-05` returns that
 month's tiles (`id`, capture time `t`, `video`, `dur`, `live`, `stack`, and
 `ph`, a 4 × 4 colour placeholder). `GET /api/v1/files/{id}/info` returns
 everything known about one file: date and where it comes from, zone,
-camera, size, coordinates and `place` (town, region, country),
-description, Live Photo video, and stack, plus what Google Photos knew
-(`note`, `albums`, `people`). Capture times are wall-clock times without a
+camera, size, coordinates and `place` (town, region, country) with
+`placeFrom` saying how the place is known (`file`, `source`, or the
+guesses `nearby` and `model`), description, Live Photo video, and stack,
+plus what Google Photos knew (`note`, `albums`, `people`). Capture times are wall-clock times without a
 zone (`2024-05-14T10:22:33`).
 
 `POST /api/v1/session` sets a cookie that stands for the device token on

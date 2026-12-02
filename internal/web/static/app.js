@@ -243,12 +243,21 @@ function promptBox(title, label, value = '', okLabel = 'OK') {
 }
 
 // ---------- sign in ----------
+// A page left open across an update of the server keeps running the script
+// it was loaded with. It says so once it notices.
+const pageVersion = (document.querySelector('meta[name="hb-version"]') || {}).content || '';
+function checkVersion(v) {
+  if (!v || !pageVersion || v === pageVersion || $('#stale')) return;
+  document.body.prepend(h('div', { id: 'stale', class: 'banner' }, 'The server was updated to ' + v + '. ',
+    h('a', { href: '#', onclick: e => { e.preventDefault(); location.reload(); } }, 'Reload this page'), ' to get the new version.'));
+}
 let health = null;
 async function loadHealth() {
   try {
     const res = await fetch(API + '/health');
     health = await res.json();
     setOffline(false);
+    checkVersion(health.version);
   } catch {
     health = null;
     setOffline(true);
@@ -355,6 +364,7 @@ function route() {
   leavePage();
   closeModal();
   closeViewer(true);
+  if (health) loadHealth(); // notices an update of the server
   $('#main').classList.toggle('wide', name === 'photos');
   $('#main').classList.toggle('full', name === 'map');
   $('#search-input').value = name === 'search' ? (params.get('q') || '') : '';
@@ -1241,7 +1251,11 @@ function infoPanel(info) {
       coords ? [h('dt', null, 'Place'), h('dd', null,
         info.place ? h('a', { href: '#', title: 'Every picture taken there', onclick: e => { e.preventDefault(); go('place', { key: info.place.key }); } }, info.place.label) : coords, ' · ',
         h('a', { href: '#', onclick: e => { e.preventDefault(); go('map', { lat: info.lat, lon: info.lon, z: 13, pin: 1 }); } }, 'map'),
-        info.place ? h('div', { class: 'hint small' }, coords) : null)] : null,
+        info.placeFrom === 'nearby' ? h('div', { class: 'hint small' }, 'A guess: the file does not say where it was taken; pictures taken around the same time were taken here.')
+          : info.placeFrom === 'model' ? h('div', { class: 'hint small' }, 'A guess by the model' + (info.placeWhy ? ': ' + info.placeWhy : '') + '. The file does not say where it was taken.')
+          : info.place ? h('div', { class: 'hint small' }, coords) : null)] : null,
+      !coords && info.placeIdea ? [h('dt', null, 'Place'), h('dd', null, 'Perhaps ' + info.placeIdea.label,
+        h('div', { class: 'hint small' }, 'The model\'s idea' + (info.placeIdea.why ? ': ' + info.placeIdea.why : '') + '. None of your other pictures were taken there, so it is not on the map.'))] : null,
       (info.albums || []).length ? [h('dt', null, info.albums.length === 1 ? 'Album' : 'Albums'), h('dd', null, info.albums.join(', '))] : null,
       (info.people || []).length ? [h('dt', null, 'People'), h('dd', null, info.people.join(', '))] : null,
       h('dt', null, 'File'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, f.name),
@@ -1842,6 +1856,13 @@ async function renderPlace(params, main) {
   await load();
 }
 
+// How many pictures have a place, and how many of those by a guess.
+function placedNote(pl) {
+  const guessed = (pl.fromNearby || 0) + (pl.fromModel || 0);
+  return pl.located.toLocaleString() + ' of ' + pl.pictures.toLocaleString() + ' pictures have a place' +
+    (guessed ? ', ' + guessed.toLocaleString() + ' of them by a guess' : '');
+}
+
 // The Places part of the Explore page.
 function placesSection(pl) {
   if (!pl || !pl.located) return null;
@@ -1869,7 +1890,7 @@ function placesSection(pl) {
     h('h3', null, 'Places ', h('a', { href: '#/map', style: 'text-transform:none;letter-spacing:0;font-weight:500;margin-left:8px' }, 'Open the map →')),
     row,
     h('div', { class: 'row', style: 'margin-top:10px' }, moreBtn,
-      h('span', { class: 'hint' }, pl.located.toLocaleString() + ' of ' + pl.pictures.toLocaleString() + ' pictures say where they were taken.')),
+      h('span', { class: 'hint' }, placedNote(pl) + '.')),
     (pl.countries || []).length > 1 ? chips(pl.countries) : null,
     (pl.regions || []).length > 1 ? chips(pl.regions.slice(0, 30)) : null);
 }
@@ -1933,7 +1954,7 @@ async function renderMap(params, main) {
       h('button', { 'aria-label': 'Show every place', title: 'Show every place', onclick: () => fitAll() }, '⤢')),
     credit, panel);
   main.replaceChildren(
-    pageHead('Map', h('span', { class: 'hint' }, pl.located.toLocaleString() + ' of ' + pl.pictures.toLocaleString() + ' pictures say where they were taken')),
+    pageHead('Map', h('span', { class: 'hint' }, placedNote(pl))),
     wrap);
 
   const ctx = canvas.getContext('2d');

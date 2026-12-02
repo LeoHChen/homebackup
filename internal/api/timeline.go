@@ -112,6 +112,20 @@ type FileInfoJSON struct {
 	Lat   *float64   `json:"lat,omitempty"`
 	Lon   *float64   `json:"lon,omitempty"`
 	Place *PlaceJSON `json:"place,omitempty"`
+	// PlaceFrom says how the place is known: "file" (coordinates in the
+	// file), "source" (Google Photos), "nearby" (pictures taken around the
+	// same time), or "model" (the vision model's reading of the picture).
+	// The last two are guesses, and Lat and Lon then only point at the
+	// neighbouring picture or the middle of the town. PlaceWhy is what the
+	// model recognised, and PlaceSure whether it recognised the place or
+	// only found the picture to fit where others of that day were taken.
+	PlaceFrom string `json:"placeFrom,omitempty"`
+	PlaceWhy  string `json:"placeWhy,omitempty"`
+	PlaceSure bool   `json:"placeSure,omitempty"`
+	// PlaceIdea is where the vision model thinks the picture was taken
+	// when no other picture of the library was taken there: an idea, not
+	// used for the map or for search.
+	PlaceIdea *PlaceIdeaJSON `json:"placeIdea,omitempty"`
 	// Labels is the description, once the file has one.
 	Labels *LabelsJSON `json:"labels,omitempty"`
 	// Note is what the owner wrote about the picture where it came from
@@ -129,6 +143,13 @@ type FileInfoJSON struct {
 	Stack *StackJSON `json:"stack,omitempty"`
 	// Copies is how many files have this content.
 	Copies int `json:"copies,omitempty"`
+}
+
+// PlaceIdeaJSON is an unconfirmed idea of the model's about a place.
+type PlaceIdeaJSON struct {
+	Label string `json:"label"`
+	// Why is what the model recognised in the picture.
+	Why string `json:"why,omitempty"`
 }
 
 // fileInfo serves GET /files/{id}/info.
@@ -151,6 +172,10 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 		if it := lib.ByFile(f); it != nil {
 			out.Taken, out.DateFrom, out.Copies, out.Stack, m = it.Taken.Format(wallTime), it.DateFrom, it.Copies, stackJSON(it.Stack), it.Meta
 			out.Place = placeJSON(it.Place)
+			out.PlaceFrom, out.PlaceWhy, out.PlaceSure = it.PlaceFrom, it.PlaceWhy, it.PlaceSure
+			if it.PlaceIdea != nil {
+				out.PlaceIdea = &PlaceIdeaJSON{Label: it.PlaceIdea.Label, Why: it.PlaceIdea.Why}
+			}
 			if o := it.Origin; o != nil {
 				out.Note, out.Albums, out.People, out.Favorite, out.From = o.Description, o.Albums, o.People, o.Favorite, o.From
 			}

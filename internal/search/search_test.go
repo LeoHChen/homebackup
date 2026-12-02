@@ -33,9 +33,12 @@ import (
 // fakeModels is an OpenAI-compatible server. It "sees" an image by its
 // dominant color and embeds text as a bag of words, so related text is close.
 type fakeModels struct {
-	t            *testing.T
-	describes    atomic.Int64
-	compares     atomic.Int64
+	t         *testing.T
+	describes atomic.Int64
+	compares  atomic.Int64
+	locates   atomic.Int64
+	// lastLocate is the text of the last question about a place.
+	lastLocate   atomic.Value
 	rejectEffort bool
 	down         atomic.Bool
 	plans        atomic.Int64
@@ -102,6 +105,29 @@ func (f *fakeModels) handler() http.Handler {
 			r1, g1, b1, _ := cols[1].RGBA()
 			near := func(a, b uint32) bool { return a > b-0x1000 && a < b+0x1000 }
 			reply = fmt.Sprintf(`{"same": %v}`, near(r0, r1) && near(g0, g1) && near(b0, b1))
+		} else if json.Unmarshal(req.Messages[0].Content, &parts) == nil && len(parts) == 2 && strings.Contains(parts[1].Text, "does not record where it was taken") {
+			// Where was it taken? A red picture is a temple in Kyoto that it
+			// recognises; a green one fits whatever place the question names;
+			// a blue one shows nothing to go by.
+			f.locates.Add(1)
+			f.lastLocate.Store(parts[1].Text)
+			raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(parts[0].ImageURL.URL, "data:image/jpeg;base64,"))
+			img, _, err := image.Decode(bytes.NewReader(raw))
+			if err != nil {
+				http.Error(w, "bad image", http.StatusBadRequest)
+				return
+			}
+			r, g, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+			_, named, hinted := strings.Cut(parts[1].Text, "were taken in: ")
+			switch {
+			case r > g && r > b:
+				reply = `{"town":"Kyoto","region":"Kyoto","country":"Japan","landmark":"Kinkaku-ji, the golden pavilion","confidence":"sure"}`
+			case g > b && hinted:
+				town, _, _ := strings.Cut(named, ",")
+				reply = fmt.Sprintf(`{"town":%q,"region":"","country":"","landmark":"","confidence":"likely"}`, town)
+			default:
+				reply = `{"town":"","region":"","country":"","landmark":"","confidence":"unknown"}`
+			}
 		} else if json.Unmarshal(req.Messages[0].Content, &parts) == nil && len(parts) > 0 {
 			f.describes.Add(1)
 			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(parts[0].ImageURL.URL, "data:image/jpeg;base64,"))

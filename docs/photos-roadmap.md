@@ -151,8 +151,14 @@ computer.
   home by default; a tile server can be named in the configuration for
   streets, at the cost of that server seeing which areas are looked at.
 
-Left for later: places for pictures without coordinates (from pictures
-taken minutes before and after with another camera); names of parks,
+- **Pictures without coordinates** get a place by a guess: from pictures
+  taken minutes apart, else from the vision model, which is shown the
+  picture and where the day's other pictures were taken. The model's
+  answer counts only where the library has other pictures; otherwise it
+  is kept as an idea for the viewer. `homebackupd place-check` measures
+  the model against pictures whose place is known.
+
+Left for later: correcting a place by hand (M5); names of parks,
 landmarks, and neighbourhoods; trips (M6).
 
 ### M4. People and pets
