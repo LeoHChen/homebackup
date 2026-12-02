@@ -27,7 +27,8 @@ Python 3.10 to 3.13 (with [uv](https://docs.astral.sh/uv/) or plain `venv`):
 
 ```sh
 mkdir -p ~/homebackup/faces && cd ~/homebackup/faces
-cp <this repository>/tools/faces/faces.py <this repository>/tools/faces/requirements.txt .
+# From the release archive's "faces" folder, or tools/faces in the repository:
+cp <that folder>/faces.py <that folder>/requirements.txt .
 
 uv venv --python 3.12 venv && uv pip install --python venv/bin/python -r requirements.txt
 # or: python3 -m venv venv && venv/bin/pip install -r requirements.txt

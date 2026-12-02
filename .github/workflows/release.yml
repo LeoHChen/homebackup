@@ -32,6 +32,9 @@ jobs:
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION}" -o "build/$name/$exe" ./cmd/homebackupd
             cp README.md LICENSE homebackup.example.json "build/$name/"
+            # The optional face service (People), with its own README.
+            mkdir -p "build/$name/faces"
+            cp tools/faces/faces.py tools/faces/requirements.txt tools/faces/README.md "build/$name/faces/"
             case "$os" in
               darwin) cp deploy/macos/com.homebackup.homebackupd.plist "build/$name/" ;;
               linux)  cp deploy/linux/homebackupd.service "build/$name/" ;;
