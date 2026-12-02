@@ -67,10 +67,13 @@ and run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.homebackup.
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
   <key>StandardErrorPath</key><string>/Users/you/Library/Logs/homebackup-faces.log</string>
 </dict></plist>
 ```
+
+Leave `ProcessType` out of the file: with `Background`, macOS keeps the
+models on the slow processor cores and the first pass over a large
+library takes three to four times as long.
 
 On Linux a systemd unit with the same command does the same.
 
