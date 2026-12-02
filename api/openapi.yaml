@@ -335,6 +335,7 @@ paths:
                   note: { type: string, description: "What the owner wrote about the picture where it came from (the description in Google Photos)" }
                   albums: { type: array, items: { type: string }, description: "The albums it was in there" }
                   people: { type: array, items: { type: string }, description: "The people named in it there" }
+                  faces: { type: array, items: { $ref: "#/components/schemas/Face" }, description: "The faces found in the picture, from left to right, with whose they are where that is known" }
                   favorite: { type: boolean }
                   from: { type: string, example: google-photos, description: "Where note, albums, and people come from" }
                   labels: { $ref: "#/components/schemas/Labels" }
@@ -554,6 +555,230 @@ paths:
         latitude).
       responses:
         "200": { description: The outlines }
+  /people:
+    get:
+      summary: The people in the pictures
+      description: |
+        The faces a face service found (see tools/faces and "faces" in the
+        search configuration), grouped into people. People with a name come
+        first, then those in the most pictures. A person has at least one
+        picture; a group starts with three faces that are alike. Returns
+        404 with code not_enabled without a photo index.
+      parameters:
+        - { name: hidden, in: query, schema: { type: string, enum: ["1"] }, description: "Include the people the owner has hidden" }
+      responses:
+        "200":
+          description: People
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean, description: "Whether a face service is configured" }
+                  people: { type: array, items: { $ref: "#/components/schemas/Person" } }
+                  hidden: { type: integer, description: "How many people are hidden" }
+                  scanned: { type: integer, description: "Pictures the face service has looked at" }
+                  faces: { type: integer, description: "Faces found in them" }
+                  left: { type: integer, description: "Pictures still to look at" }
+        "404": { description: No photo index }
+  /people/{id}:
+    get:
+      summary: One person, and who may be the same person
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The person
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  person: { $ref: "#/components/schemas/Person" }
+                  maybeSame:
+                    type: array
+                    description: Other groups of faces that look alike, the most alike first. Never people who are in a picture together, people the owner said are different, or two with different names.
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Person" }
+                        - { type: object, properties: { alike: { type: number, description: "How alike the two average faces are, 0 to 1" } } }
+        "404": { description: No such person }
+    patch:
+      summary: Name, hide, or choose the cover of a person
+      description: |
+        Giving a name that another person has makes the two one person; the
+        answer is the person that remains, which may have another id.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 80, description: "Empty takes the name away" }
+                hidden: { type: boolean }
+                cover: { type: string, description: "A face of the person, to stand for them" }
+      responses:
+        "200":
+          description: The person as it is now
+          content:
+            application/json:
+              schema: { type: object, properties: { person: { $ref: "#/components/schemas/Person" } } }
+        "404": { description: No such person, or the cover is not a face of theirs }
+  /people/{id}/photos:
+    get:
+      summary: The pictures a person is in
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 300, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: Timeline tiles, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  offset: { type: integer }
+                  items: { type: array, description: "Tiles as in GET /timeline/{month}", items: { type: object } }
+        "404": { description: No such person }
+  /people/{id}/faces:
+    get:
+      summary: The faces of a person
+      description: The doubtful ones first (small, turned, or barely a face), for taking out those that are somebody else's; with order=best the clearest first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: order, in: query, schema: { type: string, enum: [best] } }
+        - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: Faces, each with the file it is in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  offset: { type: integer }
+                  faces: { type: array, items: { $ref: "#/components/schemas/Face" } }
+        "404": { description: No such person }
+  /people/{id}/merge:
+    post:
+      summary: These people are the same as this one
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [from], properties: { from: { type: array, items: { type: string }, description: "The people to merge into this one" } } }
+      responses:
+        "200":
+          description: The person as it is now
+          content:
+            application/json:
+              schema: { type: object, properties: { person: { $ref: "#/components/schemas/Person" } } }
+        "404": { description: No such person }
+  /people/{id}/different:
+    post:
+      summary: These two are not the same person
+      description: They are not suggested as the same again, and are never merged by the server.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [other], properties: { other: { type: string } } }
+      responses:
+        "204": { description: Recorded }
+        "404": { description: No such person }
+  /faces/move:
+    post:
+      summary: Say whose faces are
+      description: |
+        Puts faces into a person, into a new person, or into nobody. They
+        stay where they are put: later grouping does not move them back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [faces, person]
+              properties:
+                faces: { type: array, items: { type: string } }
+                person: { type: string, description: "A person's id, \"new\", or \"none\"" }
+      responses:
+        "200":
+          description: The person the faces went to (null for none)
+          content:
+            application/json:
+              schema: { type: object, properties: { person: { $ref: "#/components/schemas/Person" } } }
+        "404": { description: No such person or face }
+  /files/{id}/faces/{face}:
+    get:
+      summary: A face cut out of a picture
+      description: A square JPEG of at most 240 pixels with the head and some room around it. Like thumbnails, it also answers to the media cookie (POST /session).
+      parameters:
+        - { $ref: "#/components/parameters/FileId" }
+        - { name: face, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The picture, content: { image/jpeg: {} } }
+        "404": { description: No such face in this picture }
+  /summary:
+    get:
+      summary: The library in numbers
+      description: |
+        How many pictures there are, when and where they were taken, with
+        what, of what, and of whom. Returns 404 with code not_enabled
+        without a photo index.
+      responses:
+        "200":
+          description: The summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pictures: { type: integer, description: "Distinct photos and videos" }
+                  photos: { type: integer }
+                  videos: { type: integer }
+                  live: { type: integer, description: "Photos that are Live Photos" }
+                  stacks: { type: integer, description: "Groups of similar pictures" }
+                  bytes: { type: integer, format: int64 }
+                  videoSeconds: { type: number }
+                  first: { $ref: "#/components/schemas/WallTime" }
+                  last: { $ref: "#/components/schemas/WallTime" }
+                  dated: { type: integer, description: "Pictures that say when they were taken" }
+                  days: { type: integer, description: "Different days with pictures" }
+                  years: { type: array, items: { type: object, properties: { year: { type: integer }, photos: { type: integer }, videos: { type: integer } } } }
+                  months: { type: array, description: "Months with pictures, oldest first", items: { type: object, properties: { name: { type: string, example: "2024-05" }, count: { type: integer } } } }
+                  weekdays: { type: array, items: { type: integer }, description: "Seven counts, Monday first" }
+                  hours: { type: array, items: { type: integer }, description: "Twenty-four counts by hour of the day" }
+                  busiest: { type: array, items: { type: object, properties: { day: { type: string, example: "2024-05-14" }, count: { type: integer }, place: { type: string } } } }
+                  streak: { type: object, description: "The longest run of days in a row with pictures", properties: { days: { type: integer }, from: { type: string }, to: { type: string } } }
+                  cameras: { type: array, items: { type: object, properties: { name: { type: string }, count: { type: integer } } } }
+                  kinds: { type: object, additionalProperties: { type: integer }, description: "Counts by kind: photo, screenshot, document, other, and \"\" for not described yet" }
+                  tags: { type: array, items: { type: object, properties: { tag: { type: string }, count: { type: integer } } } }
+                  located: { type: integer }
+                  guessed: { type: integer }
+                  countries: { type: integer }
+                  regions: { type: integer }
+                  towns: { type: integer }
+                  topCountries: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
+                  topTowns: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
+                  home: { $ref: "#/components/schemas/PlaceGroup" }
+                  farthest: { $ref: "#/components/schemas/PlaceGroup" }
+                  farthestKm: { type: number }
+                  people: { type: array, items: { $ref: "#/components/schemas/Person" }, description: "The people in the most pictures" }
+                  peopleCount: { type: integer }
+        "404": { description: No photo index }
   /backup/known:
     post:
       summary: Ask which originals of a phone the server already has
@@ -685,6 +910,7 @@ paths:
                       media: { type: string, enum: [video, screenshot, document] }
                       camera: { type: string }
                       place: { type: string, example: "Kyoto, Japan", description: "Where the pictures were to be taken" }
+                      people: { type: array, items: { type: string }, description: "The people the pictures were to show, by the names the owner gave them" }
                       sort: { type: string, enum: [relevance, newest, oldest] }
                       smart: { type: boolean, description: "true: read by the model; false: by the rules" }
                       ask: { type: string, description: "A question back to the user" }
@@ -1128,6 +1354,33 @@ components:
         country: { type: string }
         cc: { type: string, description: "The country's two-letter code" }
         key: { type: string, description: "The most local place group the picture is in, for GET /places/photos" }
+    Person:
+      type: object
+      description: A group of faces that are one person.
+      properties:
+        id: { type: string }
+        name: { type: string, description: "Empty until the owner gives one" }
+        hidden: { type: boolean }
+        pictures: { type: integer, description: "How many pictures the person is in" }
+        cover:
+          type: object
+          description: The face that stands for the person; its picture is GET /files/{file}/faces/{face}.
+          properties:
+            file: { type: string }
+            face: { type: string }
+        first: { $ref: "#/components/schemas/WallTime" }
+        last: { $ref: "#/components/schemas/WallTime" }
+    Face:
+      type: object
+      description: A face in a picture. x, y, w, and h are the box around it as parts of the picture's width and height.
+      properties:
+        id: { type: string }
+        x: { type: number }
+        y: { type: number }
+        w: { type: number }
+        h: { type: number }
+        person: { $ref: "#/components/schemas/Person" }
+        file: { type: string, description: "The picture it is in, in lists of faces from several pictures" }
     PlaceGroup:
       type: object
       description: The pictures taken in one town, region, or country.

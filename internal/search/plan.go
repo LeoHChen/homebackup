@@ -36,6 +36,9 @@ type Plan struct {
 	// Area is where the pictures were taken, when the request names a
 	// place the library has pictures from; else nil.
 	Area *Area
+	// People are the people the pictures must show, by the names the
+	// owner gave them, when the request names any.
+	People []string
 	// Sort is "newest", "oldest", or "" for best match first.
 	Sort string
 	// Ask is a question back to the user when the request cannot be answered
@@ -54,7 +57,7 @@ type Plan struct {
 // Filtered reports whether the plan limits the pictures by anything other
 // than what they show.
 func (p Plan) Filtered() bool {
-	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != "" || p.Area != nil
+	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != "" || p.Area != nil || len(p.People) > 0
 }
 
 // When describes the plan's time limits for display, or "".

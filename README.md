@@ -459,6 +459,10 @@ towns that is built into the program; nothing is looked up anywhere.
 - **Map** shows the whole library on a map of the world. Pictures taken
   near each other are one circle with a count; zoom in and it splits.
   Click a circle to see its pictures beside the map.
+- **Map → Places** shows where you have been instead: the countries you
+  have pictures from are coloured in, and every town is a dot, the larger
+  the more pictures. Zoom and drag as on any map; click a dot for the
+  town's pictures.
 - The viewer's **Info** names the place and links to both.
 - **Search** understands places: `kyoto`, `beach in hawaii`,
   `photos from japan in 2019`. A place limits the search to pictures taken
@@ -516,6 +520,64 @@ To see how well your model does, run
 `homebackupd -config <file> place-check 300`: it shows the model 300
 pictures that do record their place, tells it nothing, and compares.
 `"guessPlaces": false` in the `search` section turns the model's part off.
+
+### People
+
+With a face service running beside it, the server finds the faces in your
+pictures and groups them into people, the way a phone's photo app does.
+You say who they are.
+
+**Set it up** once: install the small face service in
+[tools/faces](tools/faces/README.md) (Python and two model files, about
+190 MB; the models are licensed for non-commercial use), then add its
+address to the `search` section and restart `homebackupd`:
+
+```json
+"search": { "...": "...", "faces": "http://127.0.0.1:8421" }
+```
+
+The server then sends every photo's preview to the service, in the
+background, newest first. On an Apple M4 that is about ten pictures a
+second. Screenshots and documents are left out.
+
+**People** in the dashboard shows who was found:
+
+- **Who is this?** asks about one person at a time, the one in the most
+  pictures first, with a few of their faces. Type a name, or *Skip*, or
+  *Nobody I know* to hide someone. A name you have used before puts the
+  two groups together.
+- Click a person for all their pictures. There you can rename them,
+  **merge** them with another group, choose **Review faces** to take out
+  faces that are somebody else's, or hide them.
+- **The same person?** One person often comes out as several groups: a
+  child at two and at eight, with and without glasses. Where two groups
+  look alike the page asks, and *Yes* merges them. *No* is remembered.
+- The viewer's **Info** shows the faces in a picture; click one to see
+  that person, or to name a face that belongs to nobody yet.
+- **Search** understands the names you gave: `anna at the beach`,
+  `photos of anna and ben`.
+
+How the grouping works, and what it will not do: a face joins the person
+whose faces it is most like, and three faces that are alike start a new
+person. A face on its own stays on its own; most of those are passers-by.
+Small or turned faces only ever join a person, they never start one, and
+what is barely a face (a blur, the back of a head) is left alone. One
+person is not twice in a picture, so two groups that share a picture are
+never merged, however alike they look: that keeps brothers and sisters
+apart.
+Nothing you did is undone by later grouping: a face you took out stays
+out, and two people with different names are never merged. Names, faces,
+and groups are kept in the index beside your files (`state/search.db`),
+and are part of nothing that leaves home.
+
+### Summary
+
+**Summary** is the library in numbers: how many pictures, over how many
+years, in how many countries; pictures per year and month; the days of
+the week and hours you take them; the places and people with the most;
+the things the pictures show; cameras; the busiest days and the longest
+run of days in a row. Most of it is clickable and opens the pictures
+behind the number.
 
 ### Ask in your own words
 
@@ -854,6 +916,26 @@ with `lat`, `lon`, `count`, `box`, `cover`, `place`, and a `key` for
 `/places/photos`. `GET /api/v1/map/labels?bbox=…&limit=` returns the
 largest towns in a box, and `GET /api/v1/map/world` the outlines the
 dashboard draws (gzip-compressed JSON).
+
+### People and the summary
+
+`GET /api/v1/people` lists the `people` found (`id`, `name`, `pictures`,
+a `cover` face, `first`, `last`), named ones first, with how many
+pictures were `scanned` and how many are `left`; `hidden=1` includes
+hidden people. `GET /api/v1/people/{id}` returns one, with the groups
+that may be the same person (`maybeSame`); `…/photos` lists their
+pictures as timeline tiles and `…/faces` their faces.
+`PATCH /api/v1/people/{id}` takes `name`, `hidden`, and `cover`; a name
+another person has merges the two. `POST …/merge {"from": [ids]}` merges
+by hand, `POST …/different {"other": id}` records that two are not the
+same, and `POST /api/v1/faces/move {"faces": [ids], "person": id | "new"
+| "none"}` says whose a face is. `GET /api/v1/files/{id}/faces/{face}` is
+the face cut out of the picture, and `GET /api/v1/files/{id}/info` lists
+a picture's `faces`.
+
+`GET /api/v1/summary` returns the numbers of the Summary page: totals,
+`years`, `months`, `weekdays`, `hours`, `busiest` days, `streak`,
+`cameras`, `kinds`, `tags`, places, and `people`.
 
 ### Shared albums
 

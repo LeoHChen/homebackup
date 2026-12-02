@@ -159,13 +159,16 @@ func run() error {
 			Service: svc,
 			Indexer: &search.Indexer{Index: idx, LLM: llm, Thumbs: thumbGen, Engine: eng, Log: log, Workers: workers},
 		}
-		if sc.GuessPlaces == nil || *sc.GuessPlaces {
-			searchAPI.Indexer.Service = svc
+		searchAPI.Indexer.Service = svc
+		searchAPI.Indexer.NoPlaceGuesses = sc.GuessPlaces != nil && !*sc.GuessPlaces
+		if sc.Faces != "" {
+			searchAPI.Indexer.Faces = search.NewFaceClient(sc.Faces)
+			log.Info("people", "faceService", sc.Faces)
 		}
 		log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
 	}
 	if flag.Arg(0) == "place-check" {
-		if searchAPI == nil || searchAPI.Indexer.Service == nil {
+		if searchAPI == nil || searchAPI.Indexer.NoPlaceGuesses {
 			return errors.New(`guessing places is not set up: it needs a "search" section in the configuration file, without "guessPlaces": false`)
 		}
 		n := 100

@@ -293,6 +293,24 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 	case "relevance":
 		plan.Sort = ""
 	}
+	// People the request names: the search is limited to pictures they
+	// are in, and their names are not looked for in the descriptions.
+	var inAll map[string]bool
+	if people, err := s.Index.People(ctx); err != nil {
+		return Result{}, err
+	} else if who, words := people.namedIn(q); len(who) > 0 {
+		for i, ps := range who {
+			plan.People = append(plan.People, ps.Name)
+			with := map[string]bool{}
+			for _, f := range ps.Faces {
+				if i == 0 || inAll[f.SHA] {
+					with[f.SHA] = true
+				}
+			}
+			inAll = with
+		}
+		plan.Queries = withoutWords(plan.Queries, words, plan.Camera)
+	}
 	res.Plan = plan
 
 	// When a picture was taken: the library knows more than the file (a
@@ -327,6 +345,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 		return ""
 	}
 	pass := func(d *doc) bool {
+		if inAll != nil && !inAll[d.sha] {
+			return false
+		}
 		if plan.Area != nil {
 			m := &d.meta
 			if it := itemOf(d); it != nil && it.Meta != nil {

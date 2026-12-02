@@ -27,12 +27,20 @@ type Indexer struct {
 	// Workers is how many files are described at once (default 2).
 	Workers int
 	// Service gives the library, for asking the model where pictures were
-	// taken that do not say so. Without it that is not done.
+	// taken that do not say so and for finding the people in them. Without
+	// it neither is done.
 	Service *Service
+	// NoPlaceGuesses leaves pictures without a place as they are.
+	NoPlaceGuesses bool
+	// Faces is the face service, for finding the people in pictures.
+	// Without it that is not done.
+	Faces *FaceClient
 
-	mu       sync.Mutex
-	cursors  map[string]int64
-	progress Progress
+	mu        sync.Mutex
+	cursors   map[string]int64
+	progress  Progress
+	facesLeft int
+	facesAway bool // the face service could not be reached last time
 }
 
 // Progress is the indexer's state, for the dashboard.
@@ -86,6 +94,19 @@ func (ix *Indexer) Run(ctx context.Context) {
 				ix.Log.Warn("photo index: cannot ask where pictures were taken, will retry", "err", err)
 			} else if n == guessBatch {
 				wait = time.Second // more to ask about, after a look for new pictures
+			}
+		}
+		// Faces are found by a service of their own, whether or not the
+		// model server is there.
+		if n, left, err := ix.ScanFaces(ctx); err != nil && ctx.Err() == nil {
+			if !errors.Is(err, ErrUnavailable) || !ix.facesAway {
+				ix.Log.Warn("people: cannot look for faces, will retry", "err", err)
+			}
+			ix.facesAway = errors.Is(err, ErrUnavailable)
+		} else {
+			ix.facesAway = false
+			if n > 0 && left > 0 {
+				wait = time.Second
 			}
 		}
 		select {

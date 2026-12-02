@@ -143,6 +143,7 @@ type Server struct {
 
 	devices deviceSet
 	held    heldFiles
+	faces   faceCrops
 }
 
 // Handler returns the root HTTP handler.
