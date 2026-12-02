@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
 	model TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (a, b)
 );
-`
+` + guessSchema
 
 // maxAttempts is how often a file that the model cannot describe is retried.
 const maxAttempts = 3
@@ -134,6 +134,9 @@ type snapshot struct {
 	// facts is what the model is told about the library, made on first use.
 	factsOnce sync.Once
 	facts     LibraryFacts
+	// guesses holds where the model thinks pictures were taken that do
+	// not say so, and the pictures it could not place.
+	guesses map[string]*PlaceGuess
 	// tagCount says how many pictures have each tag (in lower case), made
 	// on first use.
 	tagsOnce sync.Once
@@ -145,6 +148,7 @@ type snapshotKey struct {
 	last  int64
 	meta  int64 // changes when Meta is read or an embedding is refreshed
 	files int64 // changes when the Meta of a file is added
+	guess int64 // changes with every round of answers of the model about places
 	pairs int64 // changes with every verdict on a pair of pictures
 }
 
@@ -460,7 +464,8 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	var key snapshotKey
 	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(embed_ver), 0),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts),
-		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(ver), 0) FROM file_meta) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files); err != nil {
+		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(ver), 0) FROM file_meta),
+		(SELECT COALESCE(MAX(n), 0) FROM place_guess_rounds) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files, &key.guess); err != nil {
 		return nil, err
 	}
 	if key == ix.loaded && ix.snap != nil {
@@ -525,6 +530,9 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 		return nil, err
 	}
 	snap.buildStacks(verdicts)
+	if snap.guesses, err = ix.placeGuesses(ctx); err != nil {
+		return nil, err
+	}
 	snap.cameras = camerasOf(metas)
 	ix.snap, ix.loaded = snap, key
 	return snap, nil

@@ -127,3 +127,26 @@ func runSearchCheck(ctx context.Context, svc *search.Service, cat *catalog.Catal
 	fmt.Printf("all %d searches gave what was expected\n", len(checks))
 	return nil
 }
+
+// runPlaceCheck shows the vision model pictures whose place is known and
+// reports how often the place it names is right. It is for judging the
+// guesses it makes for pictures that do not say where they were taken.
+func runPlaceCheck(ctx context.Context, ix *search.Indexer, n int) error {
+	fmt.Printf("asking the model where %d pictures were taken that say so themselves...\n", n)
+	r, err := ix.CheckGuesses(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, w := range r.Wrong {
+		fmt.Println("wrong  " + w)
+	}
+	pct := func(a, b int) string {
+		if b == 0 {
+			return ""
+		}
+		return fmt.Sprintf(" (%d%%)", 100*a/b)
+	}
+	fmt.Printf("asked about %d pictures; the model named a place for %d, right for %d%s\n", r.Asked, r.Named, r.NamedRight, pct(r.NamedRight, r.Named))
+	fmt.Printf("of those, %d are in parts of the world the library has other pictures from, and so would be used: right for %d%s\n", r.Placed, r.Right, pct(r.Right, r.Placed))
+	return nil
+}

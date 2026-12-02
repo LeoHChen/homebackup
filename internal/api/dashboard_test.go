@@ -77,7 +77,7 @@ func TestRecentLog(t *testing.T) {
 }
 
 func TestDashboardServed(t *testing.T) {
-	s := &Server{Version: "test", Tokens: StaticTokens{"secret"}, UI: web.Handler(),
+	s := &Server{Version: "test", Tokens: StaticTokens{"secret"}, UI: web.Handler("1.2.3-4-gabc"),
 		Status: func() Status { return Status{} }}
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
@@ -105,6 +105,28 @@ func TestDashboardServed(t *testing.T) {
 		}
 		if !strings.Contains(string(b), c.body) {
 			t.Errorf("%s: body does not contain %q", c.path, c.body)
+		}
+	}
+	// The page names its script and style by the server's version, so an
+	// update cannot leave a browser running the old script; the page itself
+	// is never kept.
+	resp := get(t, ts.URL+"/", "")
+	page, _ := io.ReadAll(resp.Body)
+	for _, want := range []string{`src="/static/app.js?v=1.2.3-4-gabc"`, `href="/static/style.css?v=1.2.3-4-gabc"`, `<meta name="hb-version" content="1.2.3-4-gabc">`} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("the page: Cache-Control = %q", cc)
+	}
+	for path, want := range map[string]string{
+		"/static/app.js?v=1.2.3-4-gabc": "private, max-age=31536000, immutable",
+		"/static/app.js?v=1.2.2":        "no-store", // an older page still open
+		"/static/app.js":                "no-store",
+	} {
+		if cc := get(t, ts.URL+path, "").Header.Get("Cache-Control"); cc != want {
+			t.Errorf("%s: Cache-Control = %q, want %q", path, cc, want)
 		}
 	}
 	// The API must still win over the catch-all.

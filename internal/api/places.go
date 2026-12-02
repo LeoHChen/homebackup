@@ -141,8 +141,9 @@ func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 		}
 		return out
 	}
+	nearby, model := lib.Guessed()
 	out := map[string]any{
-		"pictures": len(lib.Items), "located": lib.Located(),
+		"pictures": len(lib.Items), "located": lib.Located(), "fromNearby": nearby, "fromModel": model,
 		"countries": list(lib.Countries, len(lib.Countries)), "regions": list(lib.Regions, len(lib.Regions)),
 		"towns": list(lib.Towns, limit), "townCount": len(lib.Towns),
 	}

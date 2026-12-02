@@ -99,10 +99,10 @@ func run() error {
 		fmt.Printf("dashboard at %s to pair a web browser.\n", dashboardURL(cfg, cfg.TLSMode() != "off"))
 		fmt.Println("Once one device is paired, it can issue codes for the others.")
 		return nil
-	case args[0] == "index" && len(args) == 1, args[0] == "search-check" && len(args) == 2:
+	case args[0] == "index" && len(args) == 1, args[0] == "search-check" && len(args) == 2, args[0] == "place-check" && len(args) <= 2:
 		// Handled below, once the sources are registered.
 	default:
-		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair | index | search-check <file>]")
+		return fmt.Errorf("usage: homebackupd [-config file] [auth <source-id> | pair | index | search-check <file> | place-check [pictures]]")
 	}
 
 	eng := engine.New(st, cat, cfg.Retention, log)
@@ -154,11 +154,27 @@ func run() error {
 		if workers == 0 {
 			workers = 2
 		}
+		svc := &search.Service{Index: idx, LLM: llm, Log: log, Engine: eng}
 		searchAPI = &api.Search{
-			Service: &search.Service{Index: idx, LLM: llm, Log: log, Engine: eng},
+			Service: svc,
 			Indexer: &search.Indexer{Index: idx, LLM: llm, Thumbs: thumbGen, Engine: eng, Log: log, Workers: workers},
 		}
+		if sc.GuessPlaces == nil || *sc.GuessPlaces {
+			searchAPI.Indexer.Service = svc
+		}
 		log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
+	}
+	if flag.Arg(0) == "place-check" {
+		if searchAPI == nil || searchAPI.Indexer.Service == nil {
+			return errors.New(`guessing places is not set up: it needs a "search" section in the configuration file, without "guessPlaces": false`)
+		}
+		n := 100
+		if v := flag.Arg(1); v != "" {
+			if n, err = strconv.Atoi(v); err != nil || n < 1 {
+				return errors.New("usage: homebackupd place-check [number of pictures]")
+			}
+		}
+		return runPlaceCheck(context.Background(), searchAPI.Indexer, n)
 	}
 	if flag.Arg(0) == "search-check" {
 		if searchAPI == nil {
@@ -212,7 +228,7 @@ func run() error {
 		Thumbs:          thumbGen,
 		Search:          searchAPI,
 		Sharing:         sharing,
-		UI:              web.Handler(),
+		UI:              web.Handler(version),
 		Status: func() api.Status {
 			s := api.Status{
 				Version: version, Started: started, Hostname: hostname, Listen: cfg.Listen,

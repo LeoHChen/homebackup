@@ -315,6 +315,23 @@ paths:
                   lat: { type: number }
                   lon: { type: number }
                   place: { $ref: "#/components/schemas/Place" }
+                  placeFrom:
+                    type: string
+                    enum: [file, source, nearby, model]
+                    description: |
+                      How the place is known: coordinates in the file; reported by
+                      Google Photos; a guess from pictures taken around the same
+                      time; or a guess by the vision model from what the picture
+                      shows. For the two guesses lat and lon are those of the
+                      neighbouring picture or of the middle of the town.
+                  placeWhy: { type: string, description: "With placeFrom model: what the model recognised" }
+                  placeSure: { type: boolean, description: "With placeFrom model: true when it recognised the place, false when it only found the picture to fit where others of that day were taken" }
+                  placeIdea:
+                    type: object
+                    description: Where the vision model thinks the picture was taken when no other picture of the library was taken there. Not used for the map or for search.
+                    properties:
+                      label: { type: string, example: "Lisbon, Portugal" }
+                      why: { type: string }
                   note: { type: string, description: "What the owner wrote about the picture where it came from (the description in Google Photos)" }
                   albums: { type: array, items: { type: string }, description: "The albums it was in there" }
                   people: { type: array, items: { type: string }, description: "The people named in it there" }
@@ -412,7 +429,9 @@ paths:
                 type: object
                 properties:
                   pictures: { type: integer, description: "Distinct photos and videos" }
-                  located: { type: integer, description: "Those that record where they were taken" }
+                  located: { type: integer, description: "Those that have a place, guessed ones included" }
+                  fromNearby: { type: integer, description: "Of those, how many have it from pictures taken around the same time" }
+                  fromModel: { type: integer, description: "Of those, how many have it from the vision model" }
                   countries: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
                   regions: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
                   towns: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
@@ -482,7 +501,7 @@ paths:
                 properties:
                   zoom: { type: integer }
                   total: { type: integer, description: "Pictures in the clusters" }
-                  located: { type: integer, description: "Pictures in the library that record where they were taken" }
+                  located: { type: integer, description: "Pictures in the library that have a place" }
                   clusters:
                     type: array
                     items:
