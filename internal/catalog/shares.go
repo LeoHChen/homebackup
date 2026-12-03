@@ -221,12 +221,12 @@ func scanShare(r scanner) (Share, error) {
 
 // GetShare returns a share by ID.
 func (c *Catalog) GetShare(ctx context.Context, id string) (Share, error) {
-	return scanShare(c.db.QueryRowContext(ctx, `SELECT `+shareCols+` FROM shares s WHERE s.id = ?`, id))
+	return scanShare(c.rd.QueryRowContext(ctx, `SELECT `+shareCols+` FROM shares s WHERE s.id = ?`, id))
 }
 
 // ListShares returns all shares, newest first.
 func (c *Catalog) ListShares(ctx context.Context) ([]Share, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT `+shareCols+` FROM shares s ORDER BY s.created_at DESC`)
+	rows, err := c.rd.QueryContext(ctx, `SELECT `+shareCols+` FROM shares s ORDER BY s.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +262,7 @@ func (c *Catalog) ShareFiles(ctx context.Context, id string) ([]File, error) {
 
 // ShareFile returns one file if it is part of the share and still exists.
 func (c *Catalog) ShareFile(ctx context.Context, id string, fileID int64) (File, error) {
-	return scanFile(c.db.QueryRowContext(ctx, `SELECT `+prefixed("f", fileCols)+` FROM share_items i JOIN files f ON f.id = i.file_id
+	return scanFile(c.rd.QueryRowContext(ctx, `SELECT `+prefixed("f", fileCols)+` FROM share_items i JOIN files f ON f.id = i.file_id
 		WHERE i.share_id = ? AND i.file_id = ? AND f.deleted_at IS NULL AND f.is_dir = 0`, id, fileID))
 }
 
@@ -334,7 +334,7 @@ func (c *Catalog) RecordShareView(ctx context.Context, id, email, addr string, n
 
 // ShareViews returns the most recent openings of a share, newest first.
 func (c *Catalog) ShareViews(ctx context.Context, id string, limit int) ([]ShareView, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT at, email, addr FROM share_views WHERE share_id = ? ORDER BY at DESC, id DESC LIMIT ?`, id, limit)
+	rows, err := c.rd.QueryContext(ctx, `SELECT at, email, addr FROM share_views WHERE share_id = ? ORDER BY at DESC, id DESC LIMIT ?`, id, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/engine"
 	"github.com/LeoHChen/homebackup/internal/thumbs"
 )
@@ -21,9 +23,15 @@ type Principal struct {
 	DeviceID string
 }
 
-// Authenticator maps a bearer token to a principal.
+// ErrUnknownToken says that a bearer token belongs to nobody.
+var ErrUnknownToken = errors.New("unknown token")
+
+// Authenticator maps a bearer token to a principal. It returns
+// ErrUnknownToken for a token that is nobody's, and any other error when
+// it could not find out: the two must not be confused, because an app that
+// is told its token is unknown forgets it and asks to be paired again.
 type Authenticator interface {
-	Authenticate(ctx context.Context, token string) (Principal, bool)
+	Authenticate(ctx context.Context, token string) (Principal, error)
 }
 
 // StaticTokens is an Authenticator backed by a fixed list of admin tokens
@@ -31,27 +39,46 @@ type Authenticator interface {
 type StaticTokens []string
 
 // Authenticate implements Authenticator using constant-time comparison.
-func (s StaticTokens) Authenticate(_ context.Context, token string) (Principal, bool) {
+func (s StaticTokens) Authenticate(_ context.Context, token string) (Principal, error) {
 	ok := false
 	for _, t := range s {
 		if t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(token)) == 1 {
 			ok = true
 		}
 	}
-	return Principal{}, ok
+	if !ok {
+		return Principal{}, ErrUnknownToken
+	}
+	return Principal{}, nil
 }
 
 // Authenticators tries each Authenticator in order.
 type Authenticators []Authenticator
 
-// Authenticate implements Authenticator.
-func (as Authenticators) Authenticate(ctx context.Context, token string) (Principal, bool) {
+// Authenticate implements Authenticator. A token is unknown only when
+// every Authenticator says so; if one could not tell and none accepted it,
+// that one's error is returned.
+func (as Authenticators) Authenticate(ctx context.Context, token string) (Principal, error) {
+	failed := ErrUnknownToken
 	for _, a := range as {
-		if p, ok := a.Authenticate(ctx, token); ok {
-			return p, true
+		p, err := a.Authenticate(ctx, token)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, ErrUnknownToken) {
+			failed = err
 		}
 	}
-	return Principal{}, false
+	return Principal{}, failed
+}
+
+// Forget makes every Authenticator that remembers tokens forget them.
+func (as Authenticators) Forget() {
+	for _, a := range as {
+		if f, ok := a.(interface{ Forget() }); ok {
+			f.Forget()
+		}
+	}
 }
 
 type principalKey struct{}
@@ -106,6 +133,10 @@ type Status struct {
 	Retention *Retention     `json:"retention,omitempty"`
 	Devices   int            `json:"devices"`
 	Sources   []SourceStatus `json:"sources"`
+	// AsOf is when these numbers were read. It is the present, except
+	// while the catalog is too busy to answer: then the last numbers are
+	// served and AsOf says how old they are.
+	AsOf time.Time `json:"asOf"`
 }
 
 // StatusFunc returns the current server status.
@@ -144,6 +175,11 @@ type Server struct {
 	devices deviceSet
 	held    heldFiles
 	faces   faceCrops
+
+	// Answers that are kept for when the catalog is slow; see kept.
+	lastStatus  kept[Status]
+	lastSources kept[[]engine.SourceInfo]
+	lastDevices kept[[]catalog.Device]
 }
 
 // Handler returns the root HTTP handler.
@@ -169,12 +205,51 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
-	st := s.Status()
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	st, at, err := s.lastStatus.get(r.Context(), 0, keptWait, func(context.Context) (Status, error) {
+		return s.Status(), nil
+	})
+	if err != nil {
+		s.busy(w, r, err)
+		return
+	}
 	if st.Sources == nil {
 		st.Sources = []SourceStatus{}
 	}
+	st.AsOf = at.UTC()
 	writeJSON(w, http.StatusOK, st)
+}
+
+// KeepWarm reads the answers that are kept (the status and the lists of
+// sources and devices) now and then once a minute until ctx ends, so that
+// there is a last answer before the first request needs one and so that it
+// is never much older than the catalog allows. Run it in the background.
+func (s *Server) KeepWarm(ctx context.Context) {
+	for {
+		if s.Status != nil {
+			s.lastStatus.get(ctx, 0, keptLoadLimit, func(context.Context) (Status, error) { return s.Status(), nil })
+		}
+		if s.Engine != nil {
+			s.lastSources.get(ctx, 0, keptLoadLimit, s.Engine.Sources)
+			s.lastDevices.get(ctx, 0, keptLoadLimit, s.Engine.Catalog.ListDevices)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+// busy answers 503: the server could not find out in time what it needs to
+// answer, most often because the disk with the catalog is busy. The caller
+// is to try again; nothing is wrong with its request or its token.
+func (s *Server) busy(w http.ResponseWriter, r *http.Request, err error) {
+	if s.Log != nil && r.Context().Err() == nil {
+		s.Log.Warn("busy: could not answer in time", "path", r.URL.Path, "err", err)
+	}
+	w.Header().Set("Retry-After", "5")
+	writeError(w, http.StatusServiceUnavailable, "busy", "the server is busy; try again in a moment")
 }
 
 // recentLog returns the last n log lines (default 200, at most 2000).
@@ -199,14 +274,18 @@ func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var p Principal
+		err := ErrUnknownToken
 		if ok && token != "" && s.Tokens != nil {
-			p, ok = s.Tokens.Authenticate(r.Context(), token)
-		} else {
-			ok = false
+			p, err = s.Tokens.Authenticate(r.Context(), token)
 		}
-		if !ok {
+		if errors.Is(err, ErrUnknownToken) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="homebackup"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid device token")
+			return
+		}
+		if err != nil {
+			// Not 401: the token may be perfectly good.
+			s.busy(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))

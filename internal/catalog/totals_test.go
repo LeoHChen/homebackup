@@ -46,4 +46,31 @@ func TestSourceTotals(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("totals = %+v, want %+v", got, want)
 	}
+
+	// The totals are remembered until the catalog changes. What a caller
+	// does with its copy changes nothing, and every change that the totals
+	// count shows up at the next call.
+	got["files"] = Totals{Files: 99}
+	delete(got, "iphone")
+	check := func(what string, want map[string]Totals) {
+		t.Helper()
+		for i := 0; i < 2; i++ { // counted, then remembered
+			if got, err := c.SourceTotals(ctx); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s (call %d): totals = %+v (%v), want %+v", what, i+1, got, err, want)
+			}
+		}
+	}
+	check("unchanged", want)
+	if err := c.Undelete(ctx, a.ID, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	check("restored from the trash", map[string]Totals{"files": {Files: 2, Bytes: 30}, "iphone": {Files: 1, Bytes: 30}})
+	put("files", "b", "b.txt", 25) // a new version of b.txt
+	check("a file grew", map[string]Totals{"files": {Files: 2, Bytes: 35}, "iphone": {Files: 1, Bytes: 30}})
+	if err := c.DeleteFile(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("a file removed for good", map[string]Totals{"files": {Files: 1, Bytes: 25}, "iphone": {Files: 1, Bytes: 30}})
+	put("mac", "d", "d.bin", 1)
+	check("a new source", map[string]Totals{"files": {Files: 1, Bytes: 25}, "iphone": {Files: 1, Bytes: 30}, "mac": {Files: 1, Bytes: 1}})
 }

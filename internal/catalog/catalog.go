@@ -10,6 +10,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -72,7 +73,18 @@ CREATE TABLE IF NOT EXISTS origins (
 
 // Catalog wraps the SQLite database.
 type Catalog struct {
+	// db is the one connection that writes. rd are connections that only
+	// read: in WAL mode they see everything that is committed and never
+	// wait for a write, so a write that is stuck on a busy disk (they can
+	// take minutes there) holds up no reader.
 	db *sql.DB
+	rd *sql.DB
+
+	// The last totals per source and the change number they were counted
+	// at; see SourceTotals.
+	totalsMu  sync.Mutex
+	totals    map[string]Totals
+	totalsSeq int64
 }
 
 // Open opens (or creates) the catalog database at path.
@@ -96,8 +108,22 @@ func Open(dbPath string) (*Catalog, error) {
 		db.Close()
 		return nil, fmt.Errorf("init change feed: %w", err)
 	}
-	return &Catalog{db: db}, nil
+	rd, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	rd.SetMaxOpenConns(readers)
+	if err := rd.Ping(); err != nil {
+		db.Close()
+		rd.Close()
+		return nil, fmt.Errorf("open for reading: %w", err)
+	}
+	return &Catalog{db: db, rd: rd}, nil
 }
+
+// readers is how many connections read at the same time.
+const readers = 4
 
 // migrate upgrades databases created by earlier versions.
 func migrate(db *sql.DB) error {
@@ -131,7 +157,13 @@ func migrate(db *sql.DB) error {
 }
 
 // Close closes the database.
-func (c *Catalog) Close() error { return c.db.Close() }
+func (c *Catalog) Close() error {
+	rerr := c.rd.Close()
+	if err := c.db.Close(); err != nil {
+		return err
+	}
+	return rerr
+}
 
 // File is a file known to the catalog.
 type File struct {
@@ -211,18 +243,18 @@ func scanFile(r scanner) (File, error) {
 
 // GetFile returns a file by catalog ID.
 func (c *Catalog) GetFile(ctx context.Context, id int64) (File, error) {
-	return scanFile(c.db.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
+	return scanFile(c.rd.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 }
 
 // FileBySourceItem returns a file by its source and source item ID.
 func (c *Catalog) FileBySourceItem(ctx context.Context, source, itemID string) (File, error) {
-	return scanFile(c.db.QueryRowContext(ctx,
+	return scanFile(c.rd.QueryRowContext(ctx,
 		`SELECT `+fileCols+` FROM files WHERE source = ? AND source_item_id = ?`, source, itemID))
 }
 
 // LiveFileByPath returns the non-deleted file at path in a source.
 func (c *Catalog) LiveFileByPath(ctx context.Context, source, p string) (File, error) {
-	return scanFile(c.db.QueryRowContext(ctx,
+	return scanFile(c.rd.QueryRowContext(ctx,
 		`SELECT `+fileCols+` FROM files WHERE source = ? AND path = ? AND deleted_at IS NULL`, source, p))
 }
 
@@ -309,7 +341,7 @@ func (c *Catalog) ListDir(ctx context.Context, source, dir string) ([]Entry, err
 	// SQLite substr counts characters, not bytes.
 	start := utf8.RuneCountInString(prefix) + 1
 	// '/' is 0x2F and '0' is 0x30, so [prefix, prefix-with-'/'→'0') bounds all descendants.
-	rows, err := c.db.QueryContext(ctx, `
+	rows, err := c.rd.QueryContext(ctx, `
 		SELECT DISTINCT substr(substr(path, ?), 1, instr(substr(path, ?), '/') - 1) AS name
 		FROM files
 		WHERE source = ? AND deleted_at IS NULL AND path >= ? AND path < ?
@@ -333,7 +365,7 @@ func (c *Catalog) ListDir(ctx context.Context, source, dir string) ([]Entry, err
 		return nil, err
 	}
 
-	rows, err = c.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files
+	rows, err = c.rd.QueryContext(ctx, `SELECT `+fileCols+` FROM files
 		WHERE source = ? AND dir = ? AND deleted_at IS NULL ORDER BY path`, source, dir)
 	if err != nil {
 		return nil, err
@@ -454,7 +486,7 @@ func (c *Catalog) TrashedBefore(ctx context.Context, t time.Time) ([]File, error
 }
 
 func (c *Catalog) queryFiles(ctx context.Context, q string, args ...any) ([]File, error) {
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	rows, err := c.rd.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +523,7 @@ func scanVersion(r scanner) (Version, error) {
 
 // ListVersions returns the previous versions of a file, newest first.
 func (c *Catalog) ListVersions(ctx context.Context, fileID int64) ([]Version, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT `+versionCols+` FROM versions
+	rows, err := c.rd.QueryContext(ctx, `SELECT `+versionCols+` FROM versions
 		WHERE file_id = ? ORDER BY created_at DESC, id DESC`, fileID)
 	if err != nil {
 		return nil, err
@@ -510,13 +542,13 @@ func (c *Catalog) ListVersions(ctx context.Context, fileID int64) ([]Version, er
 
 // GetVersion returns one version.
 func (c *Catalog) GetVersion(ctx context.Context, id int64) (Version, error) {
-	return scanVersion(c.db.QueryRowContext(ctx, `SELECT `+versionCols+` FROM versions WHERE id = ?`, id))
+	return scanVersion(c.rd.QueryRowContext(ctx, `SELECT `+versionCols+` FROM versions WHERE id = ?`, id))
 }
 
 // ExpiredVersions returns versions that are both older than before and not
 // among the newest keep versions of their file. ("Whichever keeps more.")
 func (c *Catalog) ExpiredVersions(ctx context.Context, before time.Time, keep int) ([]Version, error) {
-	rows, err := c.db.QueryContext(ctx, `
+	rows, err := c.rd.QueryContext(ctx, `
 		SELECT `+versionCols+` FROM (
 			SELECT *, ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY created_at DESC, id DESC) AS rn
 			FROM versions
@@ -546,7 +578,7 @@ func (c *Catalog) DeleteVersion(ctx context.Context, id int64) error {
 func (c *Catalog) SourceState(ctx context.Context, id string) (SourceState, error) {
 	s := SourceState{ID: id}
 	var last sql.NullInt64
-	err := c.db.QueryRowContext(ctx, `SELECT cursor, last_sync, last_error FROM sources WHERE id = ?`, id).
+	err := c.rd.QueryRowContext(ctx, `SELECT cursor, last_sync, last_error FROM sources WHERE id = ?`, id).
 		Scan(&s.Cursor, &last, &s.LastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
@@ -255,34 +255,25 @@ func (s *Server) mediaSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // deviceSet remembers for a moment which devices are paired, so a page of
-// thumbnails does not ask the catalog once per picture.
+// thumbnails does not ask the catalog once per picture. While the catalog
+// is slow to answer, the set it last gave stays in use.
 type deviceSet struct {
-	mu   sync.Mutex
-	at   time.Time
-	have map[string]bool
+	kept[map[string]bool]
 }
 
-func (d *deviceSet) paired(r *http.Request, cat *catalog.Catalog, id string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.have == nil || time.Since(d.at) > 5*time.Second {
-		devs, err := cat.ListDevices(r.Context())
+func (d *deviceSet) paired(ctx context.Context, cat *catalog.Catalog, id string) (bool, error) {
+	have, _, err := d.get(ctx, 5*time.Second, keptWait, func(ctx context.Context) (map[string]bool, error) {
+		devs, err := cat.ListDevices(ctx)
 		if err != nil {
-			return false
+			return nil, err
 		}
-		d.have = map[string]bool{}
+		have := map[string]bool{}
 		for _, dev := range devs {
-			d.have[dev.ID] = true
+			have[dev.ID] = true
 		}
-		d.at = time.Now()
-	}
-	return d.have[id]
-}
-
-func (d *deviceSet) forget() {
-	d.mu.Lock()
-	d.have = nil
-	d.mu.Unlock()
+		return have, nil
+	})
+	return have[id], err
 }
 
 // mediaAuth lets a request through with a device token or the media cookie.
@@ -301,10 +292,20 @@ func (s *Server) mediaAuth(next http.HandlerFunc) http.Handler {
 		}
 		device, exp, mac := parts[0], parts[1], parts[2]
 		until, err := strconv.ParseInt(exp, 10, 64)
-		if err != nil || time.Now().Unix() >= until || !hmac.Equal([]byte(mac), []byte(s.mediaMAC(device, exp))) ||
-			(device != "" && !s.devices.paired(r, s.Engine.Catalog, device)) {
+		if err != nil || time.Now().Unix() >= until || !hmac.Equal([]byte(mac), []byte(s.mediaMAC(device, exp))) {
 			withToken.ServeHTTP(w, r) // answers 401
 			return
+		}
+		if device != "" {
+			paired, err := s.devices.paired(r.Context(), s.Engine.Catalog, device)
+			if err != nil {
+				s.busy(w, r, err)
+				return
+			}
+			if !paired {
+				withToken.ServeHTTP(w, r) // answers 401
+				return
+			}
 		}
 		next(w, r)
 	})

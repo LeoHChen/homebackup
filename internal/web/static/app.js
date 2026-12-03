@@ -95,6 +95,7 @@ function friendly(e) {
     case 413: return 'That file is too large for one upload.';
     case 422: return 'The upload was damaged in transit and was discarded. Try again.';
     case 429: return 'Too many attempts. Wait a few seconds and try again.';
+    case 503: return 'The server is busy, most likely because its backup drive is busy with something else. Try again in a moment.';
     default: return e.message ? e.message : 'The server answered with error ' + e.status + '.';
   }
 }
@@ -439,8 +440,12 @@ async function renderOverview(params, main) {
           } }, 'Sync now') : null))))));
 
     const next = nextSteps(st, devices);
+    // While its drive is busy the server answers with the numbers it last read.
+    const old = st.asOf && Date.now() - new Date(st.asOf).getTime() > 90 * 1000;
     main.replaceChildren(
       pageHead('Overview', h('button', { class: 'small', onclick: draw }, 'Refresh')),
+      old ? h('p', { class: 'notice', style: 'margin-bottom:14px' },
+        'The server is slow to answer right now, most likely because its backup drive is busy with something else. These numbers are from ' + fmtAgo(st.asOf) + '.') : null,
       problems.length ? h('div', { class: 'error', style: 'margin-bottom:14px' },
         h('b', null, problems.length === 1 ? 'One backup has a problem. ' : problems.length + ' backups have problems. '),
         problems.map(s => h('div', null, sourceName(s) + ': ' + s.lastError))) : null,

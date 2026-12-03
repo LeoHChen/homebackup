@@ -123,11 +123,13 @@ func run() error {
 	}
 
 	// Paired devices authenticate with their own tokens. HOMEBACKUP_TOKEN is an
-	// optional admin token for scripts and curl.
-	tokens := api.Authenticators{api.DeviceTokens{Catalog: cat}}
+	// optional admin token for scripts and curl; it is tried first because
+	// that needs no look into the catalog.
+	tokens := api.Authenticators{}
 	if t := os.Getenv("HOMEBACKUP_TOKEN"); t != "" {
 		tokens = append(tokens, api.StaticTokens{t})
 	}
+	tokens = append(tokens, &api.DeviceTokens{Catalog: cat, Log: log})
 
 	cert, err := loadCert(cfg, st.StateDir())
 	if err != nil {
@@ -291,6 +293,7 @@ func run() error {
 	}()
 	defer func() { <-engDone }()
 	go warmThumbnails(ctx, eng, thumbGen, log)
+	go srv.KeepWarm(ctx)
 	if searchAPI != nil {
 		go searchAPI.Indexer.Run(ctx)
 	}

@@ -63,7 +63,7 @@ func (c *Catalog) Changes(ctx context.Context, source string, cursor int64, limi
 		out = append(out, Change{Seq: f.Seq, File: f})
 	}
 	if cursor > 0 {
-		rows, err := c.db.QueryContext(ctx, `SELECT seq, file_id, path, is_dir FROM tombstones
+		rows, err := c.rd.QueryContext(ctx, `SELECT seq, file_id, path, is_dir FROM tombstones
 			WHERE source = ? AND seq > ? ORDER BY seq LIMIT ?`, source, cursor, limit+1)
 		if err != nil {
 			return nil, false, err
@@ -92,7 +92,7 @@ func (c *Catalog) Changes(ctx context.Context, source string, cursor int64, limi
 // LatestSeq returns the current change sequence number.
 func (c *Catalog) LatestSeq(ctx context.Context) (int64, error) {
 	var v int64
-	err := c.db.QueryRowContext(ctx, `SELECT value FROM seq_counter WHERE id = 1`).Scan(&v)
+	err := c.rd.QueryRowContext(ctx, `SELECT value FROM seq_counter WHERE id = 1`).Scan(&v)
 	return v, err
 }
 

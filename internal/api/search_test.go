@@ -43,7 +43,7 @@ func newSearchEnv(t *testing.T) (*devEnv, *search.Index) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	s := &Server{Version: "test", Engine: eng, Status: func() Status { return Status{} },
-		Tokens: Authenticators{DeviceTokens{Catalog: cat}, StaticTokens{"admin"}},
+		Tokens: Authenticators{&DeviceTokens{Catalog: cat}, StaticTokens{"admin"}},
 		Search: &Search{Service: &search.Service{Index: idx, Engine: eng, Log: slog.New(slog.DiscardHandler),
 			LLM: &search.Client{Endpoint: dead.URL, VisionModel: "v", EmbedModel: "e", HTTP: &http.Client{Timeout: time.Second}}}}}
 	ts := httptest.NewServer(s.Handler())

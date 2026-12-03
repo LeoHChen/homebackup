@@ -41,7 +41,7 @@ func newDevEnv(t *testing.T) *devEnv {
 	eng := engine.New(st, cat, config.Default().Retention, nil)
 	eng.Register(device.New("iphone"), "device-upload", 0)
 	s := &Server{Version: "test", Engine: eng, Status: func() Status { return Status{} },
-		Tokens: Authenticators{DeviceTokens{Catalog: cat}, StaticTokens{"admin"}}}
+		Tokens: Authenticators{&DeviceTokens{Catalog: cat}, StaticTokens{"admin"}}}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return &devEnv{ts: ts, eng: eng}

@@ -11,8 +11,44 @@ type Totals struct {
 }
 
 // SourceTotals returns file counts and sizes per source. Folders are not counted.
+//
+// Counting reads every file's row, so the answer is remembered until the
+// catalog changes: the server's status is asked for every minute by every
+// app, and almost always nothing has changed.
 func (c *Catalog) SourceTotals(ctx context.Context) (map[string]Totals, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT source,
+	seq, err := c.LatestSeq(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.totalsMu.Lock()
+	if c.totals != nil && c.totalsSeq == seq {
+		out := make(map[string]Totals, len(c.totals))
+		for k, v := range c.totals {
+			out[k] = v
+		}
+		c.totalsMu.Unlock()
+		return out, nil
+	}
+	c.totalsMu.Unlock()
+	out, err := c.countTotals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Remember it only if nothing changed while counting.
+	if after, err := c.LatestSeq(ctx); err == nil && after == seq {
+		kept := make(map[string]Totals, len(out))
+		for k, v := range out {
+			kept[k] = v
+		}
+		c.totalsMu.Lock()
+		c.totals, c.totalsSeq = kept, seq
+		c.totalsMu.Unlock()
+	}
+	return out, nil
+}
+
+func (c *Catalog) countTotals(ctx context.Context) (map[string]Totals, error) {
+	rows, err := c.rd.QueryContext(ctx, `SELECT source,
 		COUNT(CASE WHEN deleted_at IS NULL THEN 1 END),
 		COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN size END), 0),
 		COUNT(CASE WHEN deleted_at IS NOT NULL THEN 1 END),
