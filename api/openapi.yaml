@@ -405,17 +405,80 @@ paths:
                   month: { type: string }
                   items:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        id: { type: string, description: "File ID" }
-                        t: { $ref: "#/components/schemas/WallTime" }
-                        video: { type: boolean }
-                        dur: { type: number, description: "Length of a video in seconds" }
-                        live: { type: boolean, description: "A Live Photo" }
-                        stack: { $ref: "#/components/schemas/Stack" }
-                        ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
+                    items: { $ref: "#/components/schemas/TimelineItem" }
         "404": { description: No photo index }
+  /albums:
+    get:
+      summary: Manual albums and albums from Google Takeout
+      responses:
+        "200":
+          description: Albums with visible picture counts and cover file IDs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  albums: { type: array, items: { $ref: "#/components/schemas/Album" } }
+        "404": { description: Photo index disabled }
+        "503": { $ref: "#/components/responses/Busy" }
+    post:
+      summary: Create a manual album with an optional initial selection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, description: Album name of 1 to 200 UTF-8 bytes }
+                add: { type: array, maxItems: 2000, items: { type: string }, description: Library file IDs }
+      responses:
+        "201": { $ref: "#/components/responses/AlbumSaved" }
+        "400": { description: Invalid title or selection }
+  /albums/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string }, description: Album ID from the list }
+    get:
+      summary: Album contents in capture-date order, newest first
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Album and one page of its live pictures
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  album: { $ref: "#/components/schemas/Album" }
+                  items: { type: array, items: { $ref: "#/components/schemas/TimelineItem" } }
+        "404": { description: Album not found or photo index disabled }
+    patch:
+      summary: Rename a manual album or change its membership
+      description: Applies all changes together. Send up to 2000 file IDs across add and remove. Removal takes precedence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, description: Album name of 1 to 200 UTF-8 bytes }
+                add: { type: array, items: { type: string } }
+                remove: { type: array, items: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/AlbumSaved" }
+        "400": { description: Invalid album edit }
+        "403": { description: Read-only Takeout album }
+        "404": { description: Album not found }
+    delete:
+      summary: Delete a manual album and keep its files
+      responses:
+        "204": { description: Album deleted }
+        "403": { description: Read-only Takeout album }
+        "404": { description: Album not found }
   /places:
     get:
       summary: Where the photos and videos were taken
@@ -1263,6 +1326,15 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    AlbumSaved:
+      description: ID of the saved manual album
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
     Busy:
       description: The catalog is busy or the photo index is loading (error code `busy`). Keep the device token and try again.
       headers:
@@ -1271,6 +1343,25 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    TimelineItem:
+      type: object
+      properties:
+        id: { type: string, description: "File ID" }
+        t: { $ref: "#/components/schemas/WallTime" }
+        video: { type: boolean }
+        dur: { type: number, description: "Length of a video in seconds" }
+        live: { type: boolean, description: "A Live Photo" }
+        stack: { $ref: "#/components/schemas/Stack" }
+        ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
+    Album:
+      type: object
+      required: [id, title, imported, count]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        imported: { type: boolean, description: True for a read-only Takeout album }
+        count: { type: integer }
+        cover: { type: string, description: File ID of its newest picture }
     Error:
       type: object
       properties:

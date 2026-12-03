@@ -322,7 +322,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, albums: renderAlbums, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 // What a page set up outside its own elements (observers, window listeners)
@@ -881,7 +881,9 @@ async function renderPhotos(params, main) {
   const years = months[months.length - 1].key.slice(0, 4) + (months[0].key.slice(0, 4) !== months[months.length - 1].key.slice(0, 4) ? ' – ' + months[0].key.slice(0, 4) : '');
   const holder = h('div');
   const list = h('div', { class: 'tl' });
-  const sel = selectionFor(list, holder, () => 'Photos');
+  const target = params.get('album');
+  const sel = selectionFor(list, holder, () => 'Photos', { target });
+  if (target) sel.toggle();
   const scrub = h('div', { class: 'tl-scrub', 'aria-hidden': 'true' });
   const bubble = h('div', { class: 'tl-bubble hidden' });
   main.replaceChildren(
@@ -1261,7 +1263,7 @@ function infoPanel(info) {
           : info.place ? h('div', { class: 'hint small' }, coords) : null)] : null,
       !coords && info.placeIdea ? [h('dt', null, 'Place'), h('dd', null, 'Perhaps ' + info.placeIdea.label,
         h('div', { class: 'hint small' }, 'The model\'s idea' + (info.placeIdea.why ? ': ' + info.placeIdea.why : '') + '. None of your other pictures were taken there, so it is not on the map.'))] : null,
-      (info.albums || []).length ? [h('dt', null, info.albums.length === 1 ? 'Album' : 'Albums'), h('dd', null, info.albums.join(', '))] : null,
+      (info.albums || []).length ? [h('dt', null, info.albums.length === 1 ? 'Google Photos album' : 'Google Photos albums'), h('dd', null, info.albums.join(', '))] : null,
       (info.faces || []).length ? [h('dt', null, 'People'), h('dd', null, facesRow(info, go))] : null,
       (info.people || []).length ? [h('dt', null, (info.faces || []).length ? 'Named in Google Photos' : 'People'), h('dd', null, info.people.join(', '))] : null,
       h('dt', null, 'File'), h('dd', { class: 'small', style: 'overflow-wrap:anywhere' }, f.name),
@@ -1270,6 +1272,7 @@ function infoPanel(info) {
       info.copies > 1 ? [h('dt', null, 'Copies'), h('dd', null, info.copies + ' files have this content')] : null),
     h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
       h('button', { class: 'small', onclick: () => download(f) }, 'Download'),
+      h('button', { class: 'small', onclick: () => chooseAlbum([f.id]).catch(e => toast(friendly(e), 'err')) }, 'Add to album…'),
       h('button', { class: 'small', onclick: () => shareDialog([f], f.name) }, 'Share…'),
       h('button', { class: 'small', onclick: () => showVersions(f) }, 'Versions'),
       d ? h('button', { class: 'small', onclick: () => go('photos', { at: info.taken.slice(0, 7) }) }, 'Show in timeline') : null));
@@ -1526,20 +1529,144 @@ async function renderSearch(params, main) {
   await run(true);
 }
 
+// ---------- albums ----------
+function albumURL(id) {
+  return '/albums/' + encodeURIComponent(id);
+}
+
+async function createAlbum(ids) {
+  const title = await promptBox('New album', 'Album name', '', 'Create');
+  if (!title) return;
+  const album = await api('POST', '/albums', { title, add: ids });
+  nav('albums', { id: album.id });
+}
+
+async function chooseAlbum(ids) {
+  const { albums } = await api('GET', '/albums');
+  const manual = albums.filter(a => !a.imported);
+  if (!manual.length) return createAlbum(ids);
+  const select = h('select', { 'aria-label': 'Album' }, manual.map(a => h('option', { value: a.id }, a.title)));
+  const save = h('button', { class: 'primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      await api('PATCH', albumURL(select.value), { add: ids });
+      closeModal();
+      toast('Added to ' + select.selectedOptions[0].textContent);
+    } catch (e) { save.disabled = false; toast(friendly(e), 'err'); }
+  } }, 'Add');
+  openModal(h('div', { class: 'stack' }, h('h2', null, 'Add to album'), select,
+    h('div', { class: 'modal-actions' },
+      h('button', { onclick: () => createAlbum(ids).catch(e => toast(friendly(e), 'err')) }, 'New album…'),
+      h('button', { onclick: closeModal }, 'Cancel'), save)));
+  select.focus();
+}
+
+async function renderAlbums(params, main) {
+  const id = params.get('id');
+  const page = h('section', null, h('p', { class: 'muted' }, 'Loading…'));
+  main.replaceChildren(page);
+  if (!id) {
+    let albums;
+    try { ({ albums } = await api('GET', '/albums')); }
+    catch (e) {
+      if (e.code !== 'not_enabled') throw e;
+      page.replaceChildren(pageHead('Albums'), h('p', { class: 'empty' },
+        'To use albums, enable the photo index in the server configuration.'));
+      return;
+    }
+    const group = (title, list) => list.length ? h('section', { class: 'explore-group' },
+      h('h2', null, title), h('div', { class: 'explore-row' }, list.map(a => {
+        const img = a.cover ? h('img', { alt: '', loading: 'lazy' }) : null;
+        if (img) lazyThumb(img, a.cover, 'small');
+        return h('a', { class: 'explore-tile', href: '#/albums?id=' + encodeURIComponent(a.id) },
+          img, h('div', { class: 'label' }, a.title, h('small', null, a.count.toLocaleString() + (a.count === 1 ? ' picture' : ' pictures'))));
+      }))) : null;
+    page.replaceChildren(pageHead('Albums', h('button', { class: 'primary', onclick: () => createAlbum([]).catch(e => toast(friendly(e), 'err')) }, 'New album')),
+      group('My albums', albums.filter(a => !a.imported)), group('Google Takeout', albums.filter(a => a.imported)),
+      albums.length ? null : h('p', { class: 'empty' }, 'Create an album or select pictures in Photos to start one.'));
+    return;
+  }
+  const url = albumURL(id);
+  const items = [];
+  const grid = h('div', { class: 'tl-grid pg' });
+  const holder = h('div');
+  const more = h('div', { class: 'more-row' });
+  const first = await api('GET', url + '?limit=200');
+  const a = first.album;
+  const remove = async ids => {
+    if (!await confirmBox('Remove from album?', 'Remove the selected pictures from “' + a.title + '”? The files stay in your library.', 'Remove')) return;
+    await api('PATCH', url, { remove: ids });
+    route();
+  };
+  const sel = selectionFor(grid, holder, () => a.title, { remove: a.imported ? null : remove });
+  const action = (label, fn) => h('button', { class: 'small', onclick: () => fn().catch(e => toast(friendly(e), 'err')) }, label);
+  const rename = async () => {
+    const title = await promptBox('Rename album', 'Album name', a.title, 'Save');
+    if (!title || title === a.title) return;
+    await api('PATCH', url, { title });
+    route();
+  };
+  const erase = async () => {
+    if (!await confirmBox('Delete album?', 'Delete “' + a.title + '”? Its photos and videos stay in your library.', 'Delete album', true)) return;
+    await api('DELETE', url);
+    nav('albums');
+  };
+  const count = h('span', { class: 'hint' });
+  page.replaceChildren(h('a', { href: '#/albums' }, '← Albums'),
+    pageHead(a.title, count, a.count ? h('button', { class: 'small', onclick: sel.toggle }, 'Select') : null,
+      a.imported ? null : [
+        h('button', { class: 'small', onclick: () => nav('photos', { album: id }) }, 'Add photos'),
+        action('Rename', rename), action('Delete album', erase)]),
+    holder, grid, more);
+  function append(result) {
+    const from = items.length;
+    items.push(...result.items);
+    grid.append(...photoTiles(items, from));
+    sel.paint();
+    const total = result.album.count;
+    count.textContent = total.toLocaleString() + (total === 1 ? ' picture' : ' pictures');
+    if (!total) grid.replaceChildren(h('p', { class: 'empty' }, 'No pictures in this album.'));
+    more.replaceChildren();
+    if (items.length < total && result.items.length) {
+      const button = action('Show more', async () => {
+        button.disabled = true;
+        try { append(await api('GET', url + '?limit=200&offset=' + items.length)); }
+        finally { button.disabled = false; }
+      });
+      more.append(button);
+    }
+  }
+  append(first);
+}
+
 // ---------- selecting and sharing ----------
 // Turns the tiles inside container into things to pick: while selecting, a
 // click picks a tile instead of opening it. The bar goes at the top of host.
-function selectionFor(container, host, suggestTitle) {
+function selectionFor(container, host, suggestTitle, { target, remove } = {}) {
   const picked = new Map();
   let on = false;
   const count = h('b');
   const share = h('button', { class: 'primary small', onclick: () => shareDialog([...picked.values()], suggestTitle && suggestTitle()) }, 'Share…');
+  const add = h('button', { class: 'small', onclick: async () => {
+    const ids = [...picked.keys()];
+    try {
+      if (target) {
+        await api('PATCH', '/albums/' + encodeURIComponent(target), { add: ids });
+        nav('albums', { id: target });
+      } else {
+        await chooseAlbum(ids);
+      }
+    } catch (e) { toast(friendly(e), 'err'); }
+  } }, target ? 'Add to this album' : 'Add to album…');
+  const drop = remove ? h('button', { class: 'small', onclick: () => remove([...picked.keys()]).catch(e => toast(friendly(e), 'err')) }, 'Remove from album') : null;
   const bar = h('div', { class: 'selectbar hidden' }, count, h('span', { class: 'hint' }, 'Click pictures to pick them.'), h('span', { class: 'grow' }),
-    share, h('button', { class: 'small', onclick: () => { picked.clear(); paint(); } }, 'Clear'), h('button', { class: 'small', onclick: () => set(false) }, 'Done'));
+    add, drop, share, h('button', { class: 'small', onclick: () => { picked.clear(); paint(); } }, 'Clear'), h('button', { class: 'small', onclick: () => set(false) }, 'Done'));
   host.prepend(bar);
   function paint() {
     count.textContent = picked.size + ' selected';
     share.disabled = picked.size === 0;
+    add.disabled = !picked.size || [...picked.values()].some(f => f.name && !f.media);
+    if (drop) drop.disabled = !picked.size;
     container.querySelectorAll('.tile').forEach(t => t.classList.toggle('selected', !!t._file && picked.has(t._file.id)));
   }
   function set(v) {

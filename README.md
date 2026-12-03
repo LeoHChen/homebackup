@@ -229,6 +229,12 @@ The dashboard shows:
   here too: upload, new folders, rename, delete.
 - **Photos:** every photo and video on the server as one timeline, newest
   first, whichever backup it is in; see [The Photos timeline](#the-photos-timeline).
+- **Albums** groups photos and videos you pick and shows albums from Google
+  Takeout. Open **Albums → New album**, or choose **Select → Add to album**
+  in a photo grid. You can rename a manual album or remove pictures from it.
+  The catalog keeps membership by content hash, so moving a file or rebuilding
+  the photo index preserves your albums. Imported albums with the same name
+  appear together.
 - **Search:** the box at the top of the menu finds photos and videos by
   what is in them, once [search is set up](#search-photos-by-description).
   Ask in a sentence: "videos from our trip last summer", "the latest

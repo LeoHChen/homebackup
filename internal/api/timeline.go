@@ -42,6 +42,7 @@ func (s *Server) timelineRoutes(mux *http.ServeMux) {
 	h("GET /api/v1/timeline/{month}", s.timelineMonth)
 	h("GET /api/v1/files/{id}/info", s.fileInfo)
 	mux.Handle("POST /api/v1/session", s.auth(http.HandlerFunc(s.mediaSession)))
+	s.albumRoutes(mux)
 	s.placeRoutes(mux)
 	s.peopleRoutes(mux)
 	s.summaryRoutes(mux)
