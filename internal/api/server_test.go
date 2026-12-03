@@ -70,7 +70,7 @@ func TestStatusRequiresToken(t *testing.T) {
 }
 
 func TestStaticTokensIgnoresEmpty(t *testing.T) {
-	if _, ok := (StaticTokens{""}).Authenticate(context.Background(), ""); ok {
+	if _, err := (StaticTokens{""}).Authenticate(context.Background(), ""); err == nil {
 		t.Fatal("empty token must never be valid")
 	}
 }

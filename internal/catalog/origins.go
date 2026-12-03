@@ -155,12 +155,12 @@ func origin(ctx context.Context, q interface {
 
 // OriginOf returns what is known about the origin of some content.
 func (c *Catalog) OriginOf(ctx context.Context, sha string) (Origin, bool, error) {
-	return origin(ctx, c.db, sha)
+	return origin(ctx, c.rd, sha)
 }
 
 // Origins returns every Origin by content hash.
 func (c *Catalog) Origins(ctx context.Context) (map[string]*Origin, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT `+originCols+` FROM origins`)
+	rows, err := c.rd.QueryContext(ctx, `SELECT `+originCols+` FROM origins`)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +179,6 @@ func (c *Catalog) Origins(ctx context.Context) (map[string]*Origin, error) {
 // OriginsStamp changes whenever an Origin is added or changed.
 func (c *Catalog) OriginsStamp(ctx context.Context) (int64, error) {
 	var n, last sql.NullInt64
-	err := c.db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(updated_at) FROM origins`).Scan(&n, &last)
+	err := c.rd.QueryRowContext(ctx, `SELECT COUNT(*), MAX(updated_at) FROM origins`).Scan(&n, &last)
 	return n.Int64 ^ last.Int64, err
 }

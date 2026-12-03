@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -21,21 +22,29 @@ func TestPairing(t *testing.T) {
 	if _, _, err := c.Pair(ctx, code, "again", "ios", t0.Add(time.Minute)); !errors.Is(err, ErrBadCode) {
 		t.Fatalf("code reuse err = %v", err)
 	}
-	got, err := c.DeviceByToken(ctx, token, t0.Add(2*time.Minute))
-	if err != nil || got.ID != dev.ID {
+	got, err := c.DeviceByToken(ctx, token)
+	if err != nil || got.ID != dev.ID || got.LastSeen != nil {
 		t.Fatalf("DeviceByToken = %+v, %v", got, err)
 	}
-	if _, err := c.DeviceByToken(ctx, "wrong", t0); !errors.Is(err, ErrNotFound) {
+	if _, err := c.DeviceByToken(ctx, "wrong"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
+	// Looking a device up only reads; being seen is recorded separately.
+	if ds, _ := c.ListDevices(ctx); len(ds) != 1 || ds[0].LastSeen != nil {
+		t.Fatalf("devices before it was seen = %+v", ds)
+	}
+	seen := t0.Add(2 * time.Minute)
+	if err := c.SeenDevice(ctx, dev.ID, seen); err != nil {
+		t.Fatal(err)
+	}
 	ds, _ := c.ListDevices(ctx)
-	if len(ds) != 1 || ds[0].LastSeen == nil {
+	if len(ds) != 1 || ds[0].LastSeen == nil || !ds[0].LastSeen.Equal(seen) {
 		t.Fatalf("devices = %+v", ds)
 	}
 	if err := c.DeleteDevice(ctx, dev.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.DeviceByToken(ctx, token, t0); !errors.Is(err, ErrNotFound) {
+	if _, err := c.DeviceByToken(ctx, token); !errors.Is(err, ErrNotFound) {
 		t.Fatal("revoked token still valid")
 	}
 	if err := c.DeleteDevice(ctx, dev.ID); !errors.Is(err, ErrNotFound) {
@@ -88,5 +97,53 @@ func TestUploads(t *testing.T) {
 	c.DeleteUpload(ctx, u.ID)
 	if _, err := c.GetUpload(ctx, u.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A write that is stuck (on a busy disk they can take minutes) must not
+// hold up readers: signing in and listing are reads.
+func TestReadsDoNotWaitForAWrite(t *testing.T) {
+	c, err := Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	now := time.Now()
+	code, _ := c.NewPairingCode(ctx, now, time.Minute)
+	dev, token, err := c.Pair(ctx, code, "phone", "ios", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A write that has started and does not finish.
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET name = 'half written' WHERE id = ?`, dev.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	got, err := c.DeviceByToken(rctx, token)
+	if err != nil || got.Name != "phone" {
+		t.Fatalf("reading during a write: %+v, %v; want the device as last committed", got, err)
+	}
+	if ds, err := c.ListDevices(rctx); err != nil || len(ds) != 1 {
+		t.Fatalf("listing during a write: %v, %v", ds, err)
+	}
+	if _, err := c.LatestSeq(rctx); err != nil {
+		t.Fatalf("change number during a write: %v", err)
+	}
+
+	// Once the write is committed, the next read sees it.
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.DeviceByToken(ctx, token); err != nil || got.Name != "half written" {
+		t.Fatalf("after the commit: %+v, %v", got, err)
 	}
 }

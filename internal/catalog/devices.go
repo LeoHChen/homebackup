@@ -134,13 +134,13 @@ func (c *Catalog) Pair(ctx context.Context, code, name, platform string, now tim
 	return d, token, tx.Commit()
 }
 
-// DeviceByToken returns the device a bearer token belongs to and records
-// that it was seen.
-func (c *Catalog) DeviceByToken(ctx context.Context, token string, now time.Time) (Device, error) {
+// DeviceByToken returns the device a bearer token belongs to. It only
+// reads; SeenDevice records that the device was there.
+func (c *Catalog) DeviceByToken(ctx context.Context, token string) (Device, error) {
 	var d Device
 	var created int64
 	var seen sql.NullInt64
-	err := c.db.QueryRowContext(ctx, `SELECT id, name, platform, created_at, last_seen FROM devices WHERE token_hash = ?`,
+	err := c.rd.QueryRowContext(ctx, `SELECT id, name, platform, created_at, last_seen FROM devices WHERE token_hash = ?`,
 		hashSecret(token)).Scan(&d.ID, &d.Name, &d.Platform, &created, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrNotFound
@@ -149,18 +149,19 @@ func (c *Catalog) DeviceByToken(ctx context.Context, token string, now time.Time
 		return Device{}, err
 	}
 	d.CreatedAt, d.LastSeen = fromNS(created), fromNullNS(seen)
-	// Throttle writes: update last_seen at most once a minute.
-	if d.LastSeen == nil || now.Sub(*d.LastSeen) > time.Minute {
-		if _, err := c.db.ExecContext(ctx, `UPDATE devices SET last_seen = ? WHERE id = ?`, ns(now), d.ID); err != nil {
-			return Device{}, err
-		}
-	}
 	return d, nil
+}
+
+// SeenDevice records when a device was last seen. It is a write, and on a
+// busy disk a write can take minutes: call it where nobody waits for it.
+func (c *Catalog) SeenDevice(ctx context.Context, id string, now time.Time) error {
+	_, err := c.db.ExecContext(ctx, `UPDATE devices SET last_seen = ? WHERE id = ?`, ns(now), id)
+	return err
 }
 
 // ListDevices returns paired devices, oldest first.
 func (c *Catalog) ListDevices(ctx context.Context) ([]Device, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT id, name, platform, created_at, last_seen FROM devices ORDER BY created_at, id`)
+	rows, err := c.rd.QueryContext(ctx, `SELECT id, name, platform, created_at, last_seen FROM devices ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +222,7 @@ func scanUpload(r scanner) (Upload, error) {
 // CreateUpload stores a new upload session. If a session for the same item
 // already exists it is returned instead (resume), with created=false.
 func (c *Catalog) CreateUpload(ctx context.Context, u Upload) (Upload, bool, error) {
-	existing, err := scanUpload(c.db.QueryRowContext(ctx,
+	existing, err := scanUpload(c.rd.QueryRowContext(ctx,
 		`SELECT `+uploadCols+` FROM uploads WHERE source = ? AND item_id = ?`, u.Source, u.ItemID))
 	if err == nil {
 		return existing, false, nil
@@ -245,7 +246,7 @@ func (c *Catalog) SetUploadTmpPath(ctx context.Context, id, tmp string) error {
 
 // GetUpload returns an upload session.
 func (c *Catalog) GetUpload(ctx context.Context, id string) (Upload, error) {
-	return scanUpload(c.db.QueryRowContext(ctx, `SELECT `+uploadCols+` FROM uploads WHERE id = ?`, id))
+	return scanUpload(c.rd.QueryRowContext(ctx, `SELECT `+uploadCols+` FROM uploads WHERE id = ?`, id))
 }
 
 // DeleteUpload removes an upload session row.
@@ -257,7 +258,7 @@ func (c *Catalog) DeleteUpload(ctx context.Context, id string) error {
 // StaleUploads returns sessions created before t, and sessions of devices
 // that were revoked.
 func (c *Catalog) StaleUploads(ctx context.Context, t time.Time) ([]Upload, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT `+uploadCols+` FROM uploads
+	rows, err := c.rd.QueryContext(ctx, `SELECT `+uploadCols+` FROM uploads
 		WHERE created_at < ? OR device_id NOT IN (SELECT id FROM devices)`, ns(t))
 	if err != nil {
 		return nil, err

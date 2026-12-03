@@ -126,9 +126,9 @@ func fileJSON(f catalog.File) FileJSON {
 }
 
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
-	infos, err := s.Engine.Sources(r.Context())
+	infos, _, err := s.lastSources.get(r.Context(), 0, keptWait, s.Engine.Sources)
 	if err != nil {
-		s.internalError(w, err)
+		s.busy(w, r, err)
 		return
 	}
 	out := make([]SourceJSON, 0, len(infos))
@@ -150,6 +150,7 @@ func (s *Server) syncSource(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	s.lastSources.drop() // it is running now
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 }
 
