@@ -184,7 +184,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		j.ParentID = parent
 		items = append(items, j)
 	}
-	if s.Search != nil {
+	if photos := s.photoSearch(); photos != nil {
 		var shas []string
 		for _, j := range items {
 			if j.Media == "photo" && j.SHA256 != "" {
@@ -192,7 +192,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// A folder shows fine without stacks, so a failure here is not one.
-		if stacks, err := s.Search.Service.Index.StackOf(r.Context(), shas); err == nil {
+		if stacks, err := photos.Service.Index.StackOf(r.Context(), shas); err == nil {
 			for i := range items {
 				if ref, ok := stacks[items[i].SHA256]; ok && !items[i].IsDir {
 					items[i].Stack = stackJSON(&ref)

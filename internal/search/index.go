@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -112,6 +113,7 @@ const metaVersion = 3
 // Index stores descriptions and embeddings.
 type Index struct {
 	db *sql.DB
+	rd *sql.DB
 
 	mu     sync.Mutex
 	loaded snapshotKey
@@ -170,26 +172,44 @@ type doc struct {
 
 // OpenIndex opens (or creates) the index database at path.
 func OpenIndex(dbPath string) (*Index, error) {
+	return OpenIndexContext(context.Background(), dbPath)
+}
+
+// OpenIndexContext opens the database and applies any schema updates.
+func OpenIndexContext(ctx context.Context, dbPath string) (*Index, error) {
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(indexSchema); err != nil {
+	if _, err := db.ExecContext(ctx, indexSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := migrateIndex(db); err != nil {
+	if err := migrateIndex(ctx, db); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Index{db: db}, nil
+	// In WAL mode these readers can use the last committed data while a
+	// write transaction holds the single writer.
+	rd, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	rd.SetMaxOpenConns(4)
+	if err := rd.PingContext(ctx); err != nil {
+		rd.Close()
+		db.Close()
+		return nil, fmt.Errorf("open for reading: %w", err)
+	}
+	return &Index{db: db, rd: rd}, nil
 }
 
 // migrateIndex adds the columns that later versions introduced.
-func migrateIndex(db *sql.DB) error {
+func migrateIndex(ctx context.Context, db *sql.DB) error {
 	have := map[string]bool{}
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('media')`)
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info('media')`)
 	if err != nil {
 		return err
 	}
@@ -202,6 +222,9 @@ func migrateIndex(db *sql.DB) error {
 		have[name] = true
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, col := range []struct{ name, def string }{
 		// taken, phash, bytes, meta_done, and look are no longer used: see file_meta.
 		{"taken", "INTEGER"},
@@ -212,7 +235,7 @@ func migrateIndex(db *sql.DB) error {
 		{"embed_ver", "INTEGER NOT NULL DEFAULT 0"}, // the embedVersion the embedding was made with
 	} {
 		if !have[col.name] {
-			if _, err := db.Exec(`ALTER TABLE media ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE media ADD COLUMN `+col.name+` `+col.def); err != nil {
 				return err
 			}
 		}
@@ -220,13 +243,13 @@ func migrateIndex(db *sql.DB) error {
 	// Capture times used to be kept with the descriptions. Carry them over
 	// (as an older version, so the files are read again for the rest) to keep
 	// stacks in place meanwhile.
-	if _, err := db.Exec(`INSERT OR IGNORE INTO file_meta (sha256, ver, taken, bytes, look)
+	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO file_meta (sha256, ver, taken, bytes, look)
 		SELECT sha256, 2, taken, bytes, look FROM media WHERE meta_done > 0 AND NOT EXISTS (SELECT 1 FROM file_meta LIMIT 1)`); err != nil {
 		return err
 	}
 	// Version 2 stopped embedding the text found in photos. Items without
 	// such text have the embedding they would get now.
-	_, err = db.Exec(`UPDATE media SET embed_ver = ? WHERE embed_ver < ? AND (text = '' OR kind IN ('document', 'screenshot') OR error <> '')`,
+	_, err = db.ExecContext(ctx, `UPDATE media SET embed_ver = ? WHERE embed_ver < ? AND (text = '' OR kind IN ('document', 'screenshot') OR error <> '')`,
 		embedVersion, embedVersion)
 	return err
 }
@@ -239,7 +262,7 @@ const embedVersion = 2
 // StaleEmbeddings returns up to limit described items whose embedding was
 // made by an older embedVersion.
 func (ix *Index) StaleEmbeddings(ctx context.Context, limit int) ([]Entry, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text FROM media
+	rows, err := ix.rd.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text FROM media
 		WHERE error = '' AND embed_ver < ? LIMIT ?`, embedVersion, limit)
 	if err != nil {
 		return nil, err
@@ -268,7 +291,7 @@ func (ix *Index) SetEmbedding(ctx context.Context, sha string, vec []float32, mo
 // MetaVersions returns the metaVersion each file's Meta was read with.
 // Files that are missing, or below the current version, need reading.
 func (ix *Index) MetaVersions(ctx context.Context) (map[string]int, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, ver FROM file_meta`)
+	rows, err := ix.rd.QueryContext(ctx, `SELECT sha256, ver FROM file_meta`)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +339,7 @@ func (ix *Index) SetMeta(ctx context.Context, sha string, m Meta) error {
 // would be rebuilt after every write during a long pass).
 func (ix *Index) metaRow(ctx context.Context, sha string) (Meta, bool, error) {
 	var m Meta
-	err := ix.db.QueryRowContext(ctx, `SELECT look FROM file_meta WHERE sha256 = ?`, sha).Scan(&m.Look)
+	err := ix.rd.QueryRowContext(ctx, `SELECT look FROM file_meta WHERE sha256 = ?`, sha).Scan(&m.Look)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, false, nil
 	}
@@ -336,8 +359,8 @@ func (ix *Index) MetaOf(ctx context.Context, sha string) (Meta, bool, error) {
 }
 
 // loadMetas reads every file's Meta.
-func (ix *Index) loadMetas(ctx context.Context) (map[string]*Meta, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, video, taken, zone_min, lat, lon, make, model, width, height, duration_ms, bytes, look FROM file_meta`)
+func loadMetas(ctx context.Context, tx *sql.Tx) (map[string]*Meta, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT sha256, video, taken, zone_min, lat, lon, make, model, width, height, duration_ms, bytes, look FROM file_meta`)
 	if err != nil {
 		return nil, err
 	}
@@ -368,14 +391,16 @@ func (ix *Index) loadMetas(ctx context.Context) (map[string]*Meta, error) {
 }
 
 // Close closes the database.
-func (ix *Index) Close() error { return ix.db.Close() }
+func (ix *Index) Close() error {
+	return errors.Join(ix.rd.Close(), ix.db.Close())
+}
 
 // Done reports whether sha needs no (more) work: it is described, or it
 // failed too often to try again.
 func (ix *Index) Done(ctx context.Context, sha string) (bool, error) {
 	var failed string
 	var attempts int
-	err := ix.db.QueryRowContext(ctx, `SELECT error, attempts FROM media WHERE sha256 = ?`, sha).Scan(&failed, &attempts)
+	err := ix.rd.QueryRowContext(ctx, `SELECT error, attempts FROM media WHERE sha256 = ?`, sha).Scan(&failed, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -422,7 +447,7 @@ func (ix *Index) Get(ctx context.Context, sha string) (Entry, bool, error) {
 	var tags string
 	var at int64
 	var failed string
-	err := ix.db.QueryRowContext(ctx, `SELECT kind, caption, tags, text, vision_model, embed_model, indexed_at, error
+	err := ix.rd.QueryRowContext(ctx, `SELECT kind, caption, tags, text, vision_model, embed_model, indexed_at, error
 		FROM media WHERE sha256 = ?`, sha).Scan(&e.Kind, &e.Caption, &tags, &e.Text, &e.VisionModel, &e.EmbedModel, &at, &failed)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && failed != "") {
 		return Entry{}, false, nil
@@ -444,7 +469,7 @@ type Stats struct {
 // Stats returns how much is in the index.
 func (ix *Index) Stats(ctx context.Context) (Stats, error) {
 	var s Stats
-	err := ix.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN error = '' THEN 1 END), COUNT(CASE WHEN error <> '' THEN 1 END) FROM media`).
+	err := ix.rd.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN error = '' THEN 1 END), COUNT(CASE WHEN error <> '' THEN 1 END) FROM media`).
 		Scan(&s.Indexed, &s.Failed)
 	return s, err
 }
@@ -463,8 +488,14 @@ const centerMin = 50
 func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	// Read the cache key and its data from the same committed snapshot.
+	tx, err := ix.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var key snapshotKey
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(embed_ver), 0),
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(embed_ver), 0),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(ver), 0) FROM file_meta),
 		(SELECT COALESCE(MAX(n), 0) FROM place_guess_rounds) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files, &key.guess); err != nil {
@@ -473,11 +504,11 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	if key == ix.loaded && ix.snap != nil {
 		return ix.snap, nil
 	}
-	metas, err := ix.loadMetas(ctx)
+	metas, err := loadMetas(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding
+	rows, err := tx.QueryContext(ctx, `SELECT sha256, kind, caption, tags, text, embed_model, embedding
 		FROM media WHERE error = ''`)
 	if err != nil {
 		return nil, err
@@ -503,7 +534,18 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	snap := &snapshot{docs: docs, metas: metas}
+	verdicts, err := pairVerdicts(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	guesses, err := placeGuesses(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	snap := &snapshot{docs: docs, metas: metas, guesses: guesses}
 	if dim, n := commonDim(docs); n >= centerMin {
 		mean := make([]float32, dim)
 		for _, d := range docs {
@@ -527,14 +569,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	for i := range docs {
 		snap.bySHA[docs[i].sha] = &docs[i]
 	}
-	verdicts, err := ix.pairVerdicts(ctx)
-	if err != nil {
-		return nil, err
-	}
 	snap.buildStacks(verdicts)
-	if snap.guesses, err = ix.placeGuesses(ctx); err != nil {
-		return nil, err
-	}
 	snap.cameras = camerasOf(metas)
 	ix.snap, ix.loaded = snap, key
 	return snap, nil

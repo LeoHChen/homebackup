@@ -90,7 +90,7 @@ type DayJSON struct {
 }
 
 func (s *Server) summaryRoutes(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/summary", s.auth(http.HandlerFunc(s.summary)))
+	mux.Handle("GET /api/v1/summary", s.auth(s.withPhotoIndex(s.summary)))
 }
 
 // summary serves GET /summary: the library in numbers.
@@ -99,7 +99,8 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sm, err := s.Search.Service.Summary(r.Context())
+	photos := s.photoSearch().Service
+	sm, err := photos.Summary(r.Context())
 	if err != nil || sm == nil {
 		s.internalError(w, err)
 		return
@@ -143,10 +144,10 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		j := placeGroupJSON(sm.Farthest)
 		out.Farthest = &j
 	}
-	if tags, err := s.Search.Service.Index.TopTags(r.Context(), 40); err == nil && tags != nil {
+	if tags, err := photos.Index.TopTags(r.Context(), 40); err == nil && tags != nil {
 		out.Tags = tags
 	}
-	if p, err := s.Search.Service.Index.People(r.Context()); err == nil {
+	if p, err := photos.Index.People(r.Context()); err == nil {
 		for _, ps := range p.Persons {
 			if ps.Hidden {
 				continue

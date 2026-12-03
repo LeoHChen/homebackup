@@ -61,7 +61,7 @@ type FaceJSON struct {
 }
 
 func (s *Server) peopleRoutes(mux *http.ServeMux) {
-	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
+	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
 	h("GET /api/v1/people", s.people)
 	h("GET /api/v1/people/{id}", s.person)
 	h("PATCH /api/v1/people/{id}", s.changePerson)
@@ -70,7 +70,7 @@ func (s *Server) peopleRoutes(mux *http.ServeMux) {
 	h("POST /api/v1/people/{id}/merge", s.mergePeople)
 	h("POST /api/v1/people/{id}/different", s.differentPeople)
 	h("POST /api/v1/faces/move", s.moveFaces)
-	mux.Handle("GET /api/v1/files/{id}/faces/{face}", s.mediaAuth(s.facePicture))
+	mux.Handle("GET /api/v1/files/{id}/faces/{face}", s.mediaAuth(s.withPhotoIndex(s.facePicture)))
 }
 
 // peopleOf returns the faces and people with the library they belong to.
@@ -79,7 +79,7 @@ func (s *Server) peopleOf(w http.ResponseWriter, r *http.Request) (*search.Peopl
 	if !ok {
 		return nil, nil, false
 	}
-	p, err := s.Search.Service.Index.People(r.Context())
+	p, err := s.photoSearch().Service.Index.People(r.Context())
 	if err != nil {
 		s.internalError(w, err)
 		return nil, nil, false
@@ -162,8 +162,8 @@ func personJSON(ps *search.Person, lib *search.Library, full bool) *PersonJSON {
 // with a name first, then by how many pictures they are in. hidden=1
 // includes the hidden ones.
 func (s *Server) people(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"enabled": s.Search != nil && s.Search.Indexer != nil && s.Search.Indexer.Faces != nil}
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "the photo index is not set up on this server")
 		return
 	}
@@ -171,6 +171,7 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	out := map[string]any{"enabled": photos.Indexer != nil && photos.Indexer.Faces != nil}
 	withHidden := r.URL.Query().Get("hidden") == "1"
 	list := []*PersonJSON{}
 	hidden := 0
@@ -196,7 +197,7 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request) {
 	})
 	out["people"], out["hidden"] = list, hidden
 	out["scanned"], out["faces"] = p.Scanned, p.Faces
-	if ix := s.Search.Indexer; ix != nil {
+	if ix := photos.Indexer; ix != nil {
 		out["left"] = ix.FacesLeft()
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -310,7 +311,7 @@ func faceJSON(f *search.Face) FaceJSON {
 
 // facesIn lists the faces in a picture with whose they are, for the viewer.
 func (s *Server) facesIn(r *http.Request, sha string, lib *search.Library) []FaceJSON {
-	p, err := s.Search.Service.Index.People(r.Context())
+	p, err := s.photoSearch().Service.Index.People(r.Context())
 	if err != nil {
 		return nil
 	}
@@ -357,7 +358,7 @@ func (s *Server) changePerson(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	ix := s.Search.Service.Index
+	ix := s.photoSearch().Service.Index
 	id := ps.ID
 	if req.Hidden != nil || req.Cover != nil {
 		var cover *int64
@@ -433,7 +434,7 @@ func (s *Server) mergePeople(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "from must list the people to merge into this one")
 		return
 	}
-	if err := s.Search.Service.Index.MergePeople(r.Context(), ps.ID, from); err != nil {
+	if err := s.photoSearch().Service.Index.MergePeople(r.Context(), ps.ID, from); err != nil {
 		s.peopleError(w, err)
 		return
 	}
@@ -459,7 +460,7 @@ func (s *Server) differentPeople(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such person")
 		return
 	}
-	if err := s.Search.Service.Index.DifferentPeople(r.Context(), ps.ID, other); err != nil {
+	if err := s.photoSearch().Service.Index.DifferentPeople(r.Context(), ps.ID, other); err != nil {
 		s.peopleError(w, err)
 		return
 	}
@@ -469,7 +470,8 @@ func (s *Server) differentPeople(w http.ResponseWriter, r *http.Request) {
 // moveFaces serves POST /faces/move {"faces": [ids], "person": id | "new"
 // | "none"}: whose the faces are. They stay where they are put.
 func (s *Server) moveFaces(w http.ResponseWriter, r *http.Request) {
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "the photo index is not set up on this server")
 		return
 	}
@@ -499,7 +501,7 @@ func (s *Server) moveFaces(w http.ResponseWriter, r *http.Request) {
 		}
 		to = n
 	}
-	to, err := s.Search.Service.Index.MoveFaces(r.Context(), faces, to)
+	to, err := photos.Service.Index.MoveFaces(r.Context(), faces, to)
 	if err != nil {
 		s.peopleError(w, err)
 		return
@@ -546,7 +548,8 @@ func (c *faceCrops) put(id int64, b []byte) {
 // facePicture serves GET /files/{id}/faces/{face}: the face cut out of
 // the picture, as a square JPEG.
 func (s *Server) facePicture(w http.ResponseWriter, r *http.Request) {
-	if s.Thumbs == nil || s.Search == nil {
+	photos := s.photoSearch()
+	if s.Thumbs == nil || photos == nil {
 		writeError(w, http.StatusNotFound, "not_found", "faces are not enabled")
 		return
 	}
@@ -554,7 +557,7 @@ func (s *Server) facePicture(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Search.Service.Index.People(r.Context())
+	p, err := photos.Service.Index.People(r.Context())
 	if err != nil {
 		s.internalError(w, err)
 		return

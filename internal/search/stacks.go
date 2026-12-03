@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"database/sql"
 	"image"
 	_ "image/jpeg" // thumbnails are JPEG
 	"math"
@@ -155,7 +156,7 @@ func (ix *Index) PairsToJudge(ctx context.Context, limit int) ([]Pair, error) {
 	if err != nil {
 		return nil, err
 	}
-	verdicts, err := ix.pairVerdicts(ctx)
+	verdicts, err := pairVerdicts(ctx, ix.rd)
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +183,12 @@ func (ix *Index) SetPairVerdict(ctx context.Context, p Pair, same bool, model st
 	return err
 }
 
-func (ix *Index) pairVerdicts(ctx context.Context) (map[Pair]bool, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT a, b, same FROM pair_verdicts`)
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func pairVerdicts(ctx context.Context, db queryer) (map[Pair]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT a, b, same FROM pair_verdicts`)
 	if err != nil {
 		return nil, err
 	}

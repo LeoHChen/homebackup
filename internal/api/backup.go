@@ -134,8 +134,10 @@ func (s *Server) backupKnown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lib *search.Library
-	if s.Search != nil {
-		if lib, err = s.Search.Service.Library(r.Context()); err != nil {
+	// During startup we can still match sources with reliable capture times.
+	// The phone fingerprints any originals it does not match here.
+	if photos := s.photoSearch(); photos != nil {
+		if lib, err = photos.Service.Library(r.Context()); err != nil {
 			s.internalError(w, err)
 			return
 		}

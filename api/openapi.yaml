@@ -12,10 +12,10 @@ info:
     public key (certFingerprint, also advertised over Bonjour as `fp=`).
 
     Any request can be answered `503` with the error code `busy` and a
-    `Retry-After` header: the server could not read its catalog in time,
-    usually because the backup drive is busy. Try again later. It says
-    nothing about the token: only `401` means that a device is not paired
-    (any more), so keep the token on a `503`.
+    `Retry-After` header if the catalog cannot answer in time, usually
+    because the backup drive is busy. Photo endpoints can also return this
+    while the index loads after startup. Retry and keep the device token
+    on a `503`.
 servers:
   - url: https://{host}:8420/api/v1
     variables:
@@ -1264,7 +1264,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Busy:
-      description: The server could not read its catalog in time (error code `busy`). Try again; the token is not at fault.
+      description: The catalog is busy or the photo index is loading (error code `busy`). Keep the device token and try again.
       headers:
         Retry-After: { schema: { type: integer }, description: Seconds to wait before trying again }
       content:

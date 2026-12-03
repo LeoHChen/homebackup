@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,14 @@ import (
 // searchEnv is a server with a search index filled by hand. The model
 // server is unreachable, so queries are matched by keyword.
 func newSearchEnv(t *testing.T) (*devEnv, *search.Index) {
+	t.Helper()
+	s, idx := newSearchServer(t)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return &devEnv{ts: ts, eng: s.Engine}, idx
+}
+
+func newSearchServer(t *testing.T) (*Server, *search.Index) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -40,15 +49,12 @@ func newSearchEnv(t *testing.T) (*devEnv, *search.Index) {
 	eng := engine.New(st, cat, config.Default().Retention, nil)
 	eng.Register(device.New("iphone"), "device-upload", 0)
 	eng.Register(device.New("files"), engine.WritableType, 0)
-	dead := httptest.NewServer(http.NotFoundHandler())
-	dead.Close()
+	photos := &Search{Service: &search.Service{Index: idx, Engine: eng, Log: slog.New(slog.DiscardHandler),
+		LLM: &search.Client{Endpoint: "http://127.0.0.1:0", VisionModel: "v", EmbedModel: "e", HTTP: &http.Client{Timeout: time.Second}}}}
 	s := &Server{Version: "test", Engine: eng, Status: func() Status { return Status{} },
 		Tokens: Authenticators{&DeviceTokens{Catalog: cat}, StaticTokens{"admin"}},
-		Search: &Search{Service: &search.Service{Index: idx, Engine: eng, Log: slog.New(slog.DiscardHandler),
-			LLM: &search.Client{Endpoint: dead.URL, VisionModel: "v", EmbedModel: "e", HTTP: &http.Client{Timeout: time.Second}}}}}
-	ts := httptest.NewServer(s.Handler())
-	t.Cleanup(ts.Close)
-	return &devEnv{ts: ts, eng: eng}, idx
+		Search: func() *Search { return photos }}
+	return s, idx
 }
 
 func TestSearchEndpoint(t *testing.T) {
@@ -232,5 +238,45 @@ func TestSearchNotSetUp(t *testing.T) {
 	}
 	if resp, _ := e.req(t, "GET", "/api/v1/search/explore", "admin", nil, nil); resp.StatusCode != 404 {
 		t.Fatalf("explore without setup = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestPhotoIndexLoading(t *testing.T) {
+	s, _ := newSearchServer(t)
+	ready := s.Search()
+	var photos atomic.Pointer[Search]
+	s.Search = photos.Load
+	h := s.Handler()
+	get := func(path, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1"+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, path := range []string{"/health", "/status", "/files?source=iphone"} {
+		if w := get(path, "admin"); w.Code != http.StatusOK {
+			t.Errorf("%s while loading = %d %s", path, w.Code, w.Body)
+		}
+	}
+	for _, path := range []string{"/search?q=beach", "/search/status", "/timeline", "/places", "/map", "/people", "/summary"} {
+		w := get(path, "admin")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), `"code":"busy"`) {
+			t.Errorf("%s while loading = %d %s", path, w.Code, w.Body)
+		}
+	}
+	if w := get("/timeline", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated timeline while loading = %d", w.Code)
+	}
+
+	photos.Store(ready)
+	for _, path := range []string{"/search/status", "/timeline", "/places", "/people", "/summary"} {
+		if w := get(path, "admin"); w.Code != http.StatusOK {
+			t.Errorf("%s after loading = %d %s", path, w.Code, w.Body)
+		}
 	}
 }

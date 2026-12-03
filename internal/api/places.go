@@ -114,12 +114,12 @@ func timelineItem(it *search.Item) TimelineItemJSON {
 }
 
 func (s *Server) placeRoutes(mux *http.ServeMux) {
-	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
+	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
 	h("GET /api/v1/places", s.places)
 	h("GET /api/v1/places/photos", s.placePhotos)
 	h("GET /api/v1/map", s.mapClusters)
-	h("GET /api/v1/map/labels", s.mapLabels)
-	h("GET /api/v1/map/world", s.mapWorld)
+	mux.Handle("GET /api/v1/map/labels", s.auth(http.HandlerFunc(s.mapLabels)))
+	mux.Handle("GET /api/v1/map/world", s.auth(http.HandlerFunc(s.mapWorld)))
 }
 
 // places serves GET /places: the countries, regions, and towns the

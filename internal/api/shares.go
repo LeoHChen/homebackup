@@ -379,10 +379,11 @@ func (s *Server) shareInfo(w http.ResponseWriter, r *http.Request) {
 		Caption string `json:"caption,omitempty"`
 	}
 	items := make([]item, 0, len(files))
+	photos := s.photoSearch()
 	for _, f := range files {
 		it := item{ID: strconv.FormatInt(f.ID, 10), Name: f.Name(), Media: thumbs.Kind(f.Name()), Size: f.Size}
-		if s.Search != nil && f.SHA256 != "" {
-			if e, found, err := s.Search.Service.Index.Get(r.Context(), f.SHA256); err == nil && found {
+		if photos != nil && f.SHA256 != "" {
+			if e, found, err := photos.Service.Index.Get(r.Context(), f.SHA256); err == nil && found {
 				it.Caption = e.Caption
 			}
 		}
