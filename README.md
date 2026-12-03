@@ -29,7 +29,7 @@ your own Mac mini, Raspberry Pi, or PC, and comes with iPhone and Mac apps.
 - **Share albums:** send a view-only link to pictures you pick, limited by
   end date, PIN, or e-mail address.
 
-Status: early (v0.3.0). Keep your cloud accounts while you try it. What
+Status: early (v0.3.1). Keep your cloud accounts while you try it. What
 changed in each version is in the
 [release notes](https://github.com/LeoHChen/homebackup/releases).
 
@@ -89,7 +89,7 @@ Download the archive for your server from the
 For example, on a Mac with Apple silicon:
 
 ```sh
-V=v0.3.0
+V=v0.3.1
 curl -LO https://github.com/LeoHChen/homebackup/releases/download/$V/homebackupd-$V-darwin-arm64.tar.gz
 curl -LO https://github.com/LeoHChen/homebackup/releases/download/$V/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -209,7 +209,7 @@ Check from another computer on the network:
 
 ```sh
 curl -k https://<server-name>.local:8420/api/v1/health
-# {"certFingerprint":"7f3c09d2...","status":"ok","version":"v0.3.0"}
+# {"certFingerprint":"7f3c09d2...","status":"ok","version":"v0.3.1"}
 ```
 
 To use another certificate (for example from `tailscale cert`), set
@@ -795,6 +795,17 @@ make sign CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 You can also grant it ahead of time under **System Settings → Privacy &
 Security → Files and Folders** (or give it **Full Disk Access**).
 
+**When the backup drive is busy** (a large download or copy onto it is
+running), wait with the restart if you can. At startup the server reads
+its catalog and photo index before it answers, in many small pieces; from
+a hard disk that is busy, and after the copy has pushed those files out of
+memory, that can take many minutes. If you must restart, read the files
+once in one pass first, which takes seconds and puts them back in memory:
+
+```sh
+cat <root>/state/catalog.db* <root>/state/search.db* > /dev/null
+```
+
 **Roll back:** `mv` `homebackupd.prev` back into place, then run
 `kickstart` again. On Linux, replace `/usr/local/bin/homebackupd` and run
 `sudo systemctl restart homebackupd`.
@@ -810,6 +821,7 @@ files.
 |---|---|
 | Server does not start | The log says `backup root ... is not available`: mount the drive or fix `root` |
 | Server starts but never logs `listening` (macOS, external drive) | macOS is asking on the server's screen whether homebackupd may access the removable volume. Click Allow. See [Update](#update-roll-back-uninstall) for how to avoid the question on every update. |
+| After a restart the log stops at `thumbnails tools=...` for minutes before `listening` | The backup drive is busy and the server is reading its photo index from it piece by piece. Run `cat <root>/state/catalog.db* <root>/state/search.db* > /dev/null`; it starts within seconds after that. See [Update](#update-roll-back-uninstall). |
 | `load code signature error` in the system log, server killed at launch | The binary was overwritten in place. Replace it with a fresh file (`mv`), see [Update](#update-roll-back-uninstall). |
 | Apps can't find the server | Same network? Try `curl -k https://<name>.local:8420/api/v1/health`, then enter the address by hand. Allow incoming connections in the macOS firewall. |
 | Server key doesn't match | Don't pair. Someone else may be answering, or the TLS key was replaced (`<root>/state/tls/`). |
@@ -832,7 +844,7 @@ cd apple/HomeBackupKit && swift test   # Swift client library (macOS)
 ```
 
 To release, write the notes in `docs/releases/<tag>.md`, then push a tag
-such as `v0.3.0`. The [release workflow](.github/workflows/release.yml)
+such as `v0.3.1`. The [release workflow](.github/workflows/release.yml)
 builds every platform and publishes the archives and `SHA256SUMS` with
 those notes.
 
