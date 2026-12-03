@@ -1,8 +1,8 @@
 # Photos roadmap: a personal Google Photos on the home server
 
-Status: M0, M1, and M3 are built, M2 is built except for trying the
-iPhone app on a phone and importing the Google accounts, and the first
-part of M7 is built (2026-12-01). The remaining milestones are ordered by
+Status: M0, M1, M3, and M4 are built. M2 still needs a real iPhone run
+and Google Takeout import. Manual and imported albums in M5 and the first
+part of M7 are built (2026-12-02). The remaining milestones are ordered by
 what unlocks the most; none has a date.
 
 ## Goal
@@ -40,10 +40,10 @@ up — with the photos, the index, and the models all at home.
 | Timeline across all sources, with a full-window viewer | Done |
 | Town, region, and country of every picture with coordinates, without a lookup service | Done |
 | Places in Explore, a map with clusters, search by place | Done |
-| Google Takeout import with descriptions, places, albums, and people | Done; albums and people are stored and shown; a page for albums comes with M5 |
+| Google Takeout import with descriptions, places, albums, and people | Done on test exports. The Albums page groups imported pictures by album name. |
 | iPhone photo backup that skips what the server holds; "Free up space" | Built, compiled, and unit-tested; not yet tried on a phone |
 | People: faces grouped and named, searchable; a summary of the library | Built; to be tried |
-| Albums, memories | Missing |
+| Albums, memories | Manual and imported albums built. Auto albums and memories are pending. |
 
 ## What Google Photos does, and what to do about it
 
@@ -188,8 +188,9 @@ keeping names when the index is rebuilt from nothing.
 
 ### M5. Albums, favorites, archive
 
-- **Albums:** manual, plus auto albums by person, place, tag, or date
-  range. Takeout albums are imported.
+- **Manual and Takeout albums (built):** create, rename, add and remove
+  pictures, delete an album, and browse albums imported from Google Takeout.
+  Auto albums by person, place, tag, or date range are still pending.
 - **Favorites, archive** (hidden from the timeline, still searchable), and
   a **hidden** collection behind a second confirmation.
 - **Fix-ups:** edit caption, date, and place; re-describe one photo.

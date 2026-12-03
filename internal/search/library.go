@@ -83,6 +83,8 @@ type Library struct {
 	Items []*Item
 	// Months lists the months that have tiles, newest first.
 	Months []Month
+	// TakeoutAlbums groups live pictures by their imported album name, newest first.
+	TakeoutAlbums map[string][]*Item
 	// Countries, Regions, and Towns are where the pictures were taken, each
 	// list starting with the place that has the most.
 	Countries, Regions, Towns []*PlaceGroup
@@ -307,7 +309,24 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			tileOf[it.Stack.ID] = it
 		}
 	}
+	lib.TakeoutAlbums = make(map[string][]*Item)
 	for _, it := range lib.Items {
+		addOrigin := func(origin *catalog.Origin) {
+			if origin == nil {
+				return
+			}
+			for _, title := range origin.Albums {
+				members := lib.TakeoutAlbums[title]
+				if len(members) == 0 || members[len(members)-1] != it {
+					lib.TakeoutAlbums[title] = append(members, it)
+				}
+			}
+		}
+		addOrigin(it.Origin)
+		if it.Live != nil {
+			addOrigin(origins[it.Live.SHA256])
+		}
+
 		switch {
 		case it.Stack == nil:
 			it.Tile = true
