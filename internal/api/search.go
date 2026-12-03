@@ -18,6 +18,26 @@ type Search struct {
 	Indexer *search.Indexer
 }
 
+func (s *Server) photoSearch() *Search {
+	if s.Search == nil {
+		return nil
+	}
+	return s.Search()
+}
+
+// withPhotoIndex keeps photo requests out of the database until startup
+// finishes. When search is disabled, each endpoint keeps its usual response.
+func (s *Server) withPhotoIndex(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Search != nil && s.Search() == nil {
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusServiceUnavailable, "busy", "the photo index is loading; try again in a moment")
+			return
+		}
+		next(w, r)
+	}
+}
+
 // SearchItemJSON is one search result: a file and why it matched.
 type SearchItemJSON struct {
 	File    FileJSON `json:"file"`
@@ -126,7 +146,7 @@ type LabelsJSON struct {
 }
 
 func (s *Server) searchRoutes(mux *http.ServeMux) {
-	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
+	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
 	h("GET /api/v1/search", s.search)
 	h("GET /api/v1/search/status", s.searchStatus)
 	h("GET /api/v1/search/explore", s.searchExplore)
@@ -137,25 +157,26 @@ func (s *Server) searchRoutes(mux *http.ServeMux) {
 // searchStatus serves GET /search/status. It answers on every server, so
 // the dashboard can tell "not set up" from "still indexing".
 func (s *Server) searchStatus(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"enabled": s.Search != nil}
-	if s.Search == nil {
+	photos := s.photoSearch()
+	out := map[string]any{"enabled": photos != nil}
+	if photos == nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	st, err := s.Search.Service.Index.Stats(r.Context())
+	st, err := photos.Service.Index.Stats(r.Context())
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
 	out["indexed"], out["failed"] = st.Indexed, st.Failed
-	if ix := s.Search.Indexer; ix != nil {
+	if ix := photos.Indexer; ix != nil {
 		p := ix.Progress()
 		out["running"], out["pending"] = p.Running, p.Pending
 		if p.LastError != "" {
 			out["lastError"] = p.LastError
 		}
 	}
-	tags, err := s.Search.Service.Index.TopTags(r.Context(), 40)
+	tags, err := photos.Service.Index.TopTags(r.Context(), 40)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -174,7 +195,8 @@ const (
 
 // search serves GET /search?q=&limit=&source=&sort=&plain=.
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
 		return
 	}
@@ -200,7 +222,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "sort must be relevance, newest, or oldest")
 		return
 	}
-	res, err := s.Search.Service.Search(r.Context(), q.Get("q"), opt)
+	res, err := photos.Service.Search(r.Context(), q.Get("q"), opt)
 	if errors.Is(err, search.ErrEmptyQuery) {
 		writeError(w, http.StatusBadRequest, "bad_request", "q is required")
 		return
@@ -223,7 +245,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	src := q.Get("source")
 	parents := s.parents(r)
-	lib, _ := s.Search.Service.Library(r.Context())
+	lib, _ := photos.Service.Library(r.Context())
 	items := make([]SearchItemJSON, 0, min(limit, len(res.Hits)))
 	for _, h := range res.Hits {
 		if len(items) == limit {
@@ -263,7 +285,7 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 		}
 		offset = n
 	}
-	hits, err := s.Search.Service.Index.WithTag(r.Context(), q.Get("tag"), q.Get("kind"))
+	hits, err := s.photoSearch().Service.Index.WithTag(r.Context(), q.Get("tag"), q.Get("kind"))
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -278,7 +300,7 @@ func (s *Server) browseTag(w http.ResponseWriter, r *http.Request, limit int) {
 		return
 	}
 	src := q.Get("source")
-	lib, _ := s.Search.Service.Library(r.Context())
+	lib, _ := s.photoSearch().Service.Library(r.Context())
 	all := make([]SearchItemJSON, 0, len(hits))
 	for _, h := range hits {
 		f, copies := shown(lib, files[h.SHA256], src)
@@ -327,11 +349,12 @@ func shown(lib *search.Library, copies []catalog.File, src string) (*catalog.Fil
 // stackMembers serves GET /stacks/{id}: the similar pictures of one stack,
 // in the order they were taken.
 func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
 		return
 	}
-	hits, err := s.Search.Service.Index.StackMembers(r.Context(), r.PathValue("id"))
+	hits, err := photos.Service.Index.StackMembers(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -346,7 +369,7 @@ func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parents := s.parents(r)
-	lib, _ := s.Search.Service.Library(r.Context())
+	lib, _ := photos.Service.Library(r.Context())
 	items := make([]SearchItemJSON, 0, len(hits))
 	for _, h := range hits {
 		if f, n := shown(lib, files[h.SHA256], ""); f != nil {
@@ -407,11 +430,12 @@ const (
 // searchExplore serves GET /search/explore: what is in the library, as a
 // word cloud and as groups of tags with a cover picture each.
 func (s *Server) searchExplore(w http.ResponseWriter, r *http.Request) {
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
 		return
 	}
-	ov, err := s.Search.Service.Index.Overview(r.Context(), exploreTop)
+	ov, err := photos.Service.Index.Overview(r.Context(), exploreTop)
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -473,11 +497,12 @@ func (s *Server) fileLabels(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.Search == nil || f.IsDir || f.SHA256 == "" {
+	photos := s.photoSearch()
+	if photos == nil || f.IsDir || f.SHA256 == "" {
 		writeError(w, http.StatusNotFound, "not_found", "no description for this file")
 		return
 	}
-	e, found, err := s.Search.Service.Index.Get(r.Context(), f.SHA256)
+	e, found, err := photos.Service.Index.Get(r.Context(), f.SHA256)
 	if err != nil {
 		s.internalError(w, err)
 		return

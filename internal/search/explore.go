@@ -213,7 +213,7 @@ func (ix *Index) WithTag(ctx context.Context, tag, kind string) ([]Hit, error) {
 
 // TagCategories returns the category of every tag that has been sorted.
 func (ix *Index) TagCategories(ctx context.Context) (map[string]string, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT tag, category FROM tag_categories`)
+	rows, err := ix.rd.QueryContext(ctx, `SELECT tag, category FROM tag_categories`)
 	if err != nil {
 		return nil, err
 	}

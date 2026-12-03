@@ -162,8 +162,9 @@ type Server struct {
 	Engine *engine.Engine
 	// Thumbs makes photo and video thumbnails. Optional.
 	Thumbs *thumbs.Generator
-	// Search answers photo searches. Optional.
-	Search *Search
+	// Search returns nil while the photo index loads and the same services
+	// on every call once it is ready. Leave Search nil when search is disabled.
+	Search func() *Search
 	// Sharing configures shared albums. Optional: without it links use the
 	// address they were made at and cannot be limited to e-mail addresses.
 	Sharing *Sharing

@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -143,57 +144,11 @@ func run() error {
 	thumbGen := thumbs.New(filepath.Join(st.StateDir(), "thumbs"), log)
 	log.Info("thumbnails", "tools", thumbGen.Tools())
 
-	// Photo search: descriptions and embeddings from a model server.
-	var searchAPI *api.Search
-	if sc := cfg.Search; sc != nil {
-		idx, err := search.OpenIndex(filepath.Join(st.StateDir(), "search.db"))
-		if err != nil {
-			return fmt.Errorf("open search index: %w", err)
-		}
-		defer idx.Close()
-		llm := &search.Client{Endpoint: sc.Endpoint, APIKey: sc.APIKey, VisionModel: sc.VisionModel, EmbedModel: sc.EmbedModel}
-		workers := sc.Workers
-		if workers == 0 {
-			workers = 2
-		}
-		svc := &search.Service{Index: idx, LLM: llm, Log: log, Engine: eng}
-		searchAPI = &api.Search{
-			Service: svc,
-			Indexer: &search.Indexer{Index: idx, LLM: llm, Thumbs: thumbGen, Engine: eng, Log: log, Workers: workers},
-		}
-		searchAPI.Indexer.Service = svc
-		searchAPI.Indexer.NoPlaceGuesses = sc.GuessPlaces != nil && !*sc.GuessPlaces
-		if sc.Faces != "" {
-			searchAPI.Indexer.Faces = search.NewFaceClient(sc.Faces)
-			log.Info("people", "faceService", sc.Faces)
-		}
-		log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
-	}
-	if flag.Arg(0) == "place-check" {
-		if searchAPI == nil || searchAPI.Indexer.NoPlaceGuesses {
-			return errors.New(`guessing places is not set up: it needs a "search" section in the configuration file, without "guessPlaces": false`)
-		}
-		n := 100
-		if v := flag.Arg(1); v != "" {
-			if n, err = strconv.Atoi(v); err != nil || n < 1 {
-				return errors.New("usage: homebackupd place-check [number of pictures]")
-			}
-		}
-		return runPlaceCheck(context.Background(), searchAPI.Indexer, n)
-	}
-	if flag.Arg(0) == "search-check" {
-		if searchAPI == nil {
-			return errors.New(`photo search is not set up: add a "search" section to the configuration file`)
-		}
-		return runSearchCheck(context.Background(), searchAPI.Service, cat, flag.Arg(1))
-	}
-	if flag.Arg(0) == "index" {
-		if searchAPI == nil {
-			return errors.New(`photo search is not set up: add a "search" section to the configuration file`)
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runIndex(ctx, searchAPI.Indexer, log)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if args := flag.Args(); len(args) > 0 {
+		return runPhotoCommand(ctx, args, cfg.Search, eng, thumbGen, log)
 	}
 
 	// Shared albums: the key that signs PIN cookies is kept so that a
@@ -231,7 +186,6 @@ func run() error {
 		Logs:            recent,
 		Engine:          eng,
 		Thumbs:          thumbGen,
-		Search:          searchAPI,
 		Sharing:         sharing,
 		UI:              web.Handler(version),
 		Status: func() api.Status {
@@ -274,6 +228,10 @@ func run() error {
 		},
 	}
 
+	var photos atomic.Pointer[api.Search]
+	if cfg.Search != nil {
+		srv.Search = photos.Load
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
@@ -283,8 +241,28 @@ func run() error {
 		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	errc := make(chan error, 1)
+	go func() {
+		if cert != nil {
+			errc <- httpSrv.ServeTLS(ln, "", "")
+		} else {
+			errc <- httpSrv.Serve(ln)
+		}
+	}()
+	scheme := "http"
+	if cert != nil {
+		scheme = "https"
+	}
+	log.Info("listening", "addr", ln.Addr(), "scheme", scheme, "root", cfg.Root, "version", version)
+	log.Info("dashboard", "url", dashboardURL(cfg, cert != nil))
+	if cert != nil {
+		log.Info("server key", "fingerprint", tlsutil.ShortFingerprint(fingerprint))
+	}
 
 	engDone := make(chan struct{})
 	go func() {
@@ -294,8 +272,18 @@ func run() error {
 	defer func() { <-engDone }()
 	go warmThumbnails(ctx, eng, thumbGen, log)
 	go srv.KeepWarm(ctx)
-	if searchAPI != nil {
-		go searchAPI.Indexer.Run(ctx)
+	if cfg.Search != nil {
+		photoDone := make(chan struct{})
+		go func() {
+			defer close(photoDone)
+			runPhotoSearch(ctx, cfg.Search, eng, thumbGen, log, photos.Store)
+		}()
+		defer func() {
+			<-photoDone
+			if p := photos.Load(); p != nil {
+				p.Service.Index.Close()
+			}
+		}()
 	}
 
 	if cfg.BonjourEnabled() {
@@ -310,22 +298,6 @@ func run() error {
 		}
 	}
 
-	errc := make(chan error, 1)
-	go func() {
-		scheme := "http"
-		if cert != nil {
-			scheme = "https"
-		}
-		log.Info("listening", "addr", cfg.Listen, "scheme", scheme, "root", cfg.Root, "version", version)
-		log.Info("dashboard", "url", dashboardURL(cfg, cert != nil))
-		if cert != nil {
-			log.Info("server key", "fingerprint", tlsutil.ShortFingerprint(fingerprint))
-			errc <- httpSrv.ListenAndServeTLS("", "")
-		} else {
-			errc <- httpSrv.ListenAndServe()
-		}
-	}()
-
 	select {
 	case err := <-errc:
 		stop() // stop the engine too
@@ -336,7 +308,10 @@ func run() error {
 		log.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return httpSrv.Shutdown(shutdownCtx)
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			httpSrv.Close()
+			return err
+		}
 	}
 	return nil
 }

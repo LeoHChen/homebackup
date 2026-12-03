@@ -208,7 +208,7 @@ func (ix *Index) SetFaces(ctx context.Context, sha, model string, faces []FoundF
 
 // faceScans returns the pictures that have been scanned for faces.
 func (ix *Index) faceScans(ctx context.Context) (map[string]bool, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256 FROM face_scans WHERE ver = ?`, faceVersion)
+	rows, err := ix.rd.QueryContext(ctx, `SELECT sha256 FROM face_scans WHERE ver = ?`, faceVersion)
 	if err != nil {
 		return nil, err
 	}

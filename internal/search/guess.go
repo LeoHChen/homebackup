@@ -136,8 +136,8 @@ func (ix *Index) PublishPlaceGuesses(ctx context.Context) error {
 }
 
 // placeGuesses returns the current answers by content hash.
-func (ix *Index) placeGuesses(ctx context.Context) (map[string]*PlaceGuess, error) {
-	rows, err := ix.db.QueryContext(ctx, `SELECT sha256, lat, lon, sure, hinted, why, said FROM place_guesses WHERE ver = ?`, guessVersion)
+func placeGuesses(ctx context.Context, tx *sql.Tx) (map[string]*PlaceGuess, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT sha256, lat, lon, sure, hinted, why, said FROM place_guesses WHERE ver = ?`, guessVersion)
 	if err != nil {
 		return nil, err
 	}

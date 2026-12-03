@@ -37,22 +37,23 @@ type TimelineItemJSON struct {
 }
 
 func (s *Server) timelineRoutes(mux *http.ServeMux) {
-	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(fn)) }
+	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
 	h("GET /api/v1/timeline", s.timeline)
 	h("GET /api/v1/timeline/{month}", s.timelineMonth)
 	h("GET /api/v1/files/{id}/info", s.fileInfo)
-	h("POST /api/v1/session", s.mediaSession)
+	mux.Handle("POST /api/v1/session", s.auth(http.HandlerFunc(s.mediaSession)))
 	s.placeRoutes(mux)
 	s.peopleRoutes(mux)
 	s.summaryRoutes(mux)
 }
 
 func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Library, bool) {
-	if s.Search == nil {
+	photos := s.photoSearch()
+	if photos == nil {
 		writeError(w, http.StatusNotFound, "not_enabled", "the photo index is not set up on this server")
 		return nil, false
 	}
-	lib, err := s.Search.Service.Library(r.Context())
+	lib, err := photos.Service.Library(r.Context())
 	if err != nil {
 		s.internalError(w, err)
 		return nil, false
@@ -164,13 +165,14 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := FileInfoJSON{File: s.parents(r).fill(fileJSON(f))}
-	if s.Search == nil || f.IsDir || f.SHA256 == "" || f.DeletedAt != nil {
+	photos := s.photoSearch()
+	if photos == nil || f.IsDir || f.SHA256 == "" || f.DeletedAt != nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	ix := s.Search.Service.Index
+	ix := photos.Service.Index
 	var m *search.Meta
-	if lib, err := s.Search.Service.Library(r.Context()); err != nil {
+	if lib, err := photos.Service.Library(r.Context()); err != nil {
 		s.internalError(w, err)
 		return
 	} else if lib != nil {

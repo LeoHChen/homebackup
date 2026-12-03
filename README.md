@@ -796,11 +796,11 @@ You can also grant it ahead of time under **System Settings → Privacy &
 Security → Files and Folders** (or give it **Full Disk Access**).
 
 **When the backup drive is busy** (a large download or copy onto it is
-running), wait with the restart if you can. At startup the server reads
-its catalog and photo index before it answers, in many small pieces; from
-a hard disk that is busy, and after the copy has pushed those files out of
-memory, that can take many minutes. If you must restart, read the files
-once in one pass first, which takes seconds and puts them back in memory:
+running), wait with the restart if you can. The server opens the file
+catalog before it listens and loads the photo index in the background.
+Health checks and file requests can proceed while Photos, Search, and
+other photo views wait for the index. On a busy hard disk, reading the
+databases once before restarting can speed up both steps:
 
 ```sh
 cat <root>/state/catalog.db* <root>/state/search.db* > /dev/null
@@ -821,7 +821,7 @@ files.
 |---|---|
 | Server does not start | The log says `backup root ... is not available`: mount the drive or fix `root` |
 | Server starts but never logs `listening` (macOS, external drive) | macOS is asking on the server's screen whether homebackupd may access the removable volume. Click Allow. See [Update](#update-roll-back-uninstall) for how to avoid the question on every update. |
-| After a restart the log stops at `thumbnails tools=...` for minutes before `listening` | The backup drive is busy and the server is reading its photo index from it piece by piece. Run `cat <root>/state/catalog.db* <root>/state/search.db* > /dev/null`; it starts within seconds after that. See [Update](#update-roll-back-uninstall). |
+| After a restart, file requests work but photo pages say the server is busy | The photo index is still loading. Check the server log for `photo index ready` or a retry message. |
 | `load code signature error` in the system log, server killed at launch | The binary was overwritten in place. Replace it with a fresh file (`mv`), see [Update](#update-roll-back-uninstall). |
 | Apps can't find the server | Same network? Try `curl -k https://<name>.local:8420/api/v1/health`, then enter the address by hand. Allow incoming connections in the macOS firewall. |
 | Server key doesn't match | Don't pair. Someone else may be answering, or the TLS key was replaced (`<root>/state/tls/`). |

@@ -163,18 +163,23 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 	c := &ix.people
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	tx, err := ix.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var round int64
-	if err := ix.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT n FROM people_rounds WHERE id = 1), 0)`).Scan(&round); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT n FROM people_rounds WHERE id = 1), 0)`).Scan(&round); err != nil {
 		return nil, err
 	}
 	if c.people != nil && c.round == round {
 		return c.people, nil
 	}
 	p := &People{byID: map[int64]*Person{}, bySHA: map[string][]*Face{}, byFace: map[int64]*Face{}, denied: map[[2]int64]bool{}}
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM face_scans WHERE ver = ?`, faceVersion).Scan(&p.Scanned); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM face_scans WHERE ver = ?`, faceVersion).Scan(&p.Scanned); err != nil {
 		return nil, err
 	}
-	rows, err := ix.db.QueryContext(ctx, `SELECT id, name, hidden, cover, mean FROM persons`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, hidden, cover, mean FROM persons`)
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +193,11 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 		ps.mean = decodeVec(mean)
 		p.byID[ps.ID] = ps
 	}
-	if err := rows.Close(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = ix.db.QueryContext(ctx, `SELECT id, sha256, x, y, w, h, score, px, eyes, person, fixed FROM faces ORDER BY sha256, x`)
+	rows, err = tx.QueryContext(ctx, `SELECT id, sha256, x, y, w, h, score, px, eyes, person, fixed FROM faces ORDER BY sha256, x`)
 	if err != nil {
 		return nil, err
 	}
@@ -208,10 +214,11 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 			ps.Faces = append(ps.Faces, f)
 		}
 	}
-	if err := rows.Close(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = ix.db.QueryContext(ctx, `SELECT a, b FROM person_denials`)
+	rows, err = tx.QueryContext(ctx, `SELECT a, b FROM person_denials`)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +230,11 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 		}
 		p.denied[pairKey(a, b)] = true
 	}
-	if err := rows.Close(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	for _, ps := range p.byID {
@@ -318,10 +329,10 @@ type neighbour struct {
 // there were.
 func (ix *Index) GroupFaces(ctx context.Context) (made, attached int, err error) {
 	var fresh int
-	if err := ix.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM faces WHERE seen = 0`).Scan(&fresh); err != nil || fresh == 0 {
+	if err := ix.rd.QueryRowContext(ctx, `SELECT COUNT(*) FROM faces WHERE seen = 0`).Scan(&fresh); err != nil || fresh == 0 {
 		return 0, 0, err
 	}
-	rows, err := ix.db.QueryContext(ctx, `SELECT id, sha256, score, px, eyes, person, fixed, seen, emb FROM faces ORDER BY id`)
+	rows, err := ix.rd.QueryContext(ctx, `SELECT id, sha256, score, px, eyes, person, fixed, seen, emb FROM faces ORDER BY id`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -342,7 +353,7 @@ func (ix *Index) GroupFaces(ctx context.Context) (made, attached int, err error)
 		return 0, 0, err
 	}
 	denied := map[[2]int64]bool{} // face, person
-	rows, err = ix.db.QueryContext(ctx, `SELECT face, person FROM face_denials`)
+	rows, err = ix.rd.QueryContext(ctx, `SELECT face, person FROM face_denials`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -425,7 +436,7 @@ func (ix *Index) GroupFaces(ctx context.Context) (made, attached int, err error)
 // the owner said are different people.
 func (ix *Index) personFacts(ctx context.Context) (named map[int64]string, apart map[[2]int64]bool, err error) {
 	named, apart = map[int64]string{}, map[[2]int64]bool{}
-	rows, err := ix.db.QueryContext(ctx, `SELECT id, name FROM persons WHERE name <> ''`)
+	rows, err := ix.rd.QueryContext(ctx, `SELECT id, name FROM persons WHERE name <> ''`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -441,7 +452,7 @@ func (ix *Index) personFacts(ctx context.Context) (named map[int64]string, apart
 	if err := rows.Close(); err != nil {
 		return nil, nil, err
 	}
-	rows, err = ix.db.QueryContext(ctx, `SELECT a, b FROM person_denials`)
+	rows, err = ix.rd.QueryContext(ctx, `SELECT a, b FROM person_denials`)
 	if err != nil {
 		return nil, nil, err
 	}
