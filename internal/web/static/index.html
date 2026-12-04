@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>HomeBackup</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/appearance.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -39,34 +40,57 @@
       </form>
     </details>
     <p class="hint small">Your browser may have warned that this connection isn't private. That is expected: the server uses its own key instead of a public certificate. The key above is how you check you reached the right server.</p>
+    <fieldset class="theme-picker">
+      <legend class="sr-only">Appearance</legend>
+      <button type="button" data-theme-choice="system" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#system"></use></svg>System</button>
+      <button type="button" data-theme-choice="light" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#light"></use></svg>Light</button>
+      <button type="button" data-theme-choice="dark" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#dark"></use></svg>Dark</button>
+    </fieldset>
   </div>
 </section>
 
 <div id="shell" class="shell hidden">
-  <nav class="sidebar">
-    <div class="brand"><img src="/static/icon.svg" alt="" width="28" height="28"><div><div class="brand-name">HomeBackup</div><div id="nav-host" class="muted small">…</div></div></div>
-    <form id="search-form" class="search-form" role="search">
-      <input id="search-input" type="search" placeholder="Search photos…" aria-label="Search photos" autocomplete="off" enterkeyhint="search">
-    </form>
-    <a href="#/overview" data-nav="overview">Overview</a>
-    <a href="#/files" data-nav="files">Files</a>
-    <a href="#/photos" data-nav="photos">Photos</a>
-    <a href="#/albums" data-nav="albums">Albums</a>
-    <a href="#/explore" data-nav="explore">Explore</a>
-    <a href="#/map" data-nav="map">Map</a>
-    <a href="#/people" data-nav="people">People</a>
-    <a href="#/summary" data-nav="summary">Summary</a>
-    <a href="#/shared" data-nav="shared">Shared</a>
-    <a href="#/devices" data-nav="devices">Devices</a>
-    <a href="#/activity" data-nav="activity">Activity</a>
-    <a href="#/settings" data-nav="settings">Settings</a>
-    <div class="sidebar-foot muted small"><span id="nav-version"></span></div>
+  <nav class="sidebar" aria-label="Main navigation">
+    <div class="brand"><img src="/static/icon.svg" alt="" width="40" height="40"><div><div class="brand-name">HomeBackup</div><div id="nav-host" class="muted small">…</div></div><button id="menu-toggle" aria-controls="nav-body" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#menu"></use></svg>Menu</button></div>
+    <div id="nav-body">
+      <form id="search-form" class="search-form" role="search">
+        <svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#search"></use></svg>
+        <input id="search-input" type="search" placeholder="Search photos…" aria-label="Search photos" autocomplete="off" enterkeyhint="search">
+      </form>
+      <div class="nav-group"><div class="nav-label">Workspace</div>
+        <a href="#/overview" data-nav="overview"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#overview"></use></svg>Overview</a>
+        <a href="#/files" data-nav="files"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#files"></use></svg>Files</a>
+      </div>
+      <div class="nav-group"><div class="nav-label">Photo library</div>
+        <a href="#/photos" data-nav="photos"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#photos"></use></svg>Photos</a>
+        <a href="#/albums" data-nav="albums"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#albums"></use></svg>Albums</a>
+        <a href="#/explore" data-nav="explore"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#explore"></use></svg>Explore</a>
+        <a href="#/map" data-nav="map"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#map"></use></svg>Map</a>
+        <a href="#/people" data-nav="people"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#people"></use></svg>People</a>
+        <a href="#/summary" data-nav="summary"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#summary"></use></svg>Summary</a>
+        <a href="#/shared" data-nav="shared"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#shared"></use></svg>Shared</a>
+      </div>
+      <div class="nav-group"><div class="nav-label">Server</div>
+        <a href="#/devices" data-nav="devices"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#devices"></use></svg>Devices</a>
+        <a href="#/activity" data-nav="activity"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#activity"></use></svg>Activity</a>
+        <a href="#/settings" data-nav="settings"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#settings"></use></svg>Settings</a>
+      </div>
+      <div class="sidebar-foot">
+        <fieldset class="theme-picker">
+          <legend class="sr-only">Appearance</legend>
+          <button type="button" data-theme-choice="system" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#system"></use></svg>System</button>
+          <button type="button" data-theme-choice="light" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#light"></use></svg>Light</button>
+          <button type="button" data-theme-choice="dark" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/static/icons.svg#dark"></use></svg>Dark</button>
+        </fieldset>
+        <span class="muted small" id="nav-version"></span>
+      </div>
+    </div>
   </nav>
   <main id="main" class="main"></main>
 </div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true"><div id="modal-card" class="modal-card"></div></div>
-<div id="toast" class="toast hidden"></div>
+<div role="status" id="toast" class="toast hidden"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

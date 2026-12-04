@@ -39,6 +39,8 @@ type Item struct {
 	// File is the copy that is shown; Copies counts all of them.
 	File   catalog.File
 	Copies int
+	// Tags are the labels from the photo index, empty until the picture is described.
+	Tags []string
 	// Taken is when it was taken, as the wall clock there (see Meta.Taken),
 	// and DateFrom how that is known.
 	Taken    time.Time
@@ -252,6 +254,7 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			it.withPlace(o.Lat, o.Lon, PlaceFromSource, "")
 		}
 		if d := snap.bySHA[f.SHA256]; d != nil {
+			it.Tags = d.labels.Tags
 			it.Stack = d.stack
 		}
 		lib.bySHA[f.SHA256], lib.byID[f.ID] = it, it

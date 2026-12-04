@@ -409,7 +409,7 @@ paths:
         "404": { description: No photo index }
   /albums:
     get:
-      summary: Manual albums and albums from Google Takeout
+      summary: Manual, automatic, and imported Google Takeout albums
       responses:
         "200":
           description: Albums with visible picture counts and cover file IDs
@@ -422,7 +422,7 @@ paths:
         "404": { description: Photo index disabled }
         "503": { $ref: "#/components/responses/Busy" }
     post:
-      summary: Create a manual album with an optional initial selection
+      summary: Create a manual album with optional file IDs or an automatic album with a rule
       requestBody:
         required: true
         content:
@@ -431,6 +431,7 @@ paths:
               type: object
               required: [title]
               properties:
+                rule: { $ref: "#/components/schemas/AlbumRule" }
                 title: { type: string, description: Album name of 1 to 200 UTF-8 bytes }
                 add: { type: array, maxItems: 2000, items: { type: string }, description: Library file IDs }
       responses:
@@ -456,8 +457,8 @@ paths:
                   items: { type: array, items: { $ref: "#/components/schemas/TimelineItem" } }
         "404": { description: Album not found or photo index disabled }
     patch:
-      summary: Rename a manual album or change its membership
-      description: Applies all changes together. Send up to 2000 file IDs across add and remove. Removal takes precedence.
+      summary: Rename a local album, edit its rule, or change manual membership
+      description: Applies all changes together. Only manual albums accept add and remove. Only automatic albums accept rule edits. Send up to 2000 file IDs across add and remove. Removal takes precedence.
       requestBody:
         required: true
         content:
@@ -465,6 +466,7 @@ paths:
             schema:
               type: object
               properties:
+                rule: { $ref: "#/components/schemas/AlbumRule" }
                 title: { type: string, description: Album name of 1 to 200 UTF-8 bytes }
                 add: { type: array, items: { type: string } }
                 remove: { type: array, items: { type: string } }
@@ -474,7 +476,7 @@ paths:
         "403": { description: Read-only Takeout album }
         "404": { description: Album not found }
     delete:
-      summary: Delete a manual album and keep its files
+      summary: Delete a local album and keep its files
       responses:
         "204": { description: Album deleted }
         "403": { description: Read-only Takeout album }
@@ -1353,6 +1355,15 @@ components:
         live: { type: boolean, description: "A Live Photo" }
         stack: { $ref: "#/components/schemas/Stack" }
         ph: { type: string, description: "4 x 4 RGB colours in base64, to show until the thumbnail has loaded" }
+    AlbumRule:
+      type: object
+      required: [kind]
+      description: One live filter per album. Person, place and tag require a value. Date requires at least one inclusive bound.
+      properties:
+        kind: { type: string, enum: [person, place, tag, date] }
+        value: { type: string, description: "Person name, place group key, or tag" }
+        from: { type: string, format: date }
+        through: { type: string, format: date }
     Album:
       type: object
       required: [id, title, imported, count]
@@ -1360,6 +1371,7 @@ components:
         id: { type: string }
         title: { type: string }
         imported: { type: boolean, description: True for a read-only Takeout album }
+        rule: { $ref: "#/components/schemas/AlbumRule" }
         count: { type: integer }
         cover: { type: string, description: File ID of its newest picture }
     Error:

@@ -173,17 +173,25 @@ function browserName() {
   else if (/Linux/.test(ua)) os = 'Linux';
   return os ? b + ' on ' + os : b;
 }
+function glyph(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'glyph');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '/static/icons.svg#' + name);
+  svg.append(use);
+  return svg;
+}
 function fileIcon(f) {
-  if (f.isDir) return '📁';
-  if (f.media === 'photo') return '🖼️';
-  if (f.media === 'video') return '🎬';
+  if (f.isDir) return glyph('files');
+  if (f.media === 'photo') return glyph('photos');
+  if (f.media === 'video') return glyph('video');
   const ext = (f.name.split('.').pop() || '').toLowerCase();
-  if (['pdf'].includes(ext)) return '📕';
-  if (['doc', 'docx', 'pages', 'txt', 'md', 'rtf'].includes(ext)) return '📝';
-  if (['xls', 'xlsx', 'numbers', 'csv'].includes(ext)) return '📊';
-  if (['zip', 'tar', 'gz', 'dmg', '7z'].includes(ext)) return '🗜️';
-  if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext)) return '🎵';
-  return '📄';
+  if (['xls', 'xlsx', 'numbers', 'csv'].includes(ext)) return glyph('summary');
+  if (['zip', 'tar', 'gz', 'dmg', '7z'].includes(ext)) return glyph('archive');
+  if (['mp3', 'm4a', 'wav', 'flac', 'aac'].includes(ext)) return glyph('audio');
+  return glyph('doc');
 }
 
 // ---------- UI plumbing ----------
@@ -354,13 +362,35 @@ async function start() {
   route();
 }
 
+function setMenu(open) {
+  $('.sidebar').classList.toggle('open', open);
+  $('#menu-toggle').setAttribute('aria-expanded', String(open));
+}
+$('#menu-toggle').addEventListener('click', () => setMenu(!$('.sidebar').classList.contains('open')));
+$('#nav-body').addEventListener('click', e => {
+  if (e.target.closest('[data-nav]')) setMenu(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('.sidebar').classList.contains('open')) {
+    setMenu(false);
+    $('#menu-toggle').focus();
+  }
+});
+
 function route() {
   if (!session.token) return;
   const hash = location.hash.replace(/^#\/?/, '') || 'overview';
   const [name, qs] = hash.split('?');
   const params = new URLSearchParams(qs || '');
   const fn = routes[name] || renderOverview;
-  document.querySelectorAll('.sidebar a').forEach(a => a.classList.toggle('active', a.dataset.nav === (name === 'person' ? 'people' : routes[name] ? name : 'overview')));
+  setMenu(false);
+  const current = name === 'person' ? 'people' : name === 'place' ? 'explore' : routes[name] ? name : 'overview';
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    const active = a.dataset.nav === current;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
   stopLive();
   leavePage();
   closeModal();
@@ -379,12 +409,17 @@ function route() {
 window.addEventListener('hashchange', route);
 $('#search-form').addEventListener('submit', e => {
   e.preventDefault();
+  setMenu(false);
   const q = $('#search-input').value.trim();
   nav('search', q ? { q } : null);
 });
 
 function pageHead(title, ...actions) {
   return h('div', { class: 'page-head' }, h('h1', null, title), h('div', { class: 'row' }, actions));
+}
+function pageEmpty(icon, ...content) {
+  return h('div', { class: 'empty page-empty' },
+    h('span', { class: 'empty-icon' }, glyph(icon)), h('div', null, content));
 }
 function nav(name, params) {
   const qs = params ? '?' + new URLSearchParams(params).toString() : '';
@@ -394,7 +429,7 @@ function nav(name, params) {
 // ---------- overview ----------
 async function renderOverview(params, main) {
   const draw = async () => {
-    const [st, devices] = await Promise.all([api('GET', '/status'), api('GET', '/devices').catch(() => [])]);
+    const [st, devices] = await Promise.all([api('GET', '/status'), api('GET', '/devices').catch(() => null)]);
     status = st;
     $('#nav-host').textContent = st.hostname || location.hostname;
     $('#nav-version').textContent = 'homebackupd ' + st.version;
@@ -404,27 +439,35 @@ async function renderOverview(params, main) {
     const bytes = st.sources.reduce((a, s) => a + (s.bytes || 0), 0);
     const problems = st.sources.filter(s => s.lastError);
 
-    const storage = h('div', { class: 'card' },
-      h('h3', null, 'Storage'),
-      disk ? [
-        h('div', { class: 'stat' }, fmtBytes(disk.free), h('span', { class: 'muted', style: 'font-size:15px;font-weight:400' }, ' free of ' + fmtBytes(disk.total))),
-        h('div', { class: 'bar' + (frac > 0.9 ? ' full' : '') }, h('div', { style: 'width:' + Math.min(100, frac * 100).toFixed(1) + '%' })),
-        h('div', { class: 'hint' }, fmtBytes(disk.used) + ' used on the backup drive · ' + files.toLocaleString() + ' files in ' + fmtBytes(bytes) + ' backed up'),
-        frac > 0.9 ? h('p', { class: 'error', style: 'margin-top:8px' }, 'The backup drive is almost full. Free up space or move the root to a bigger drive.') : null,
-      ] : h('p', { class: 'muted' }, 'No disk information.'));
+    const storage = h('section', { class: 'storage-card' },
+      h('div', { class: 'storage-copy' }, h('h2', null, glyph('drive'), 'Backup drive'),
+        disk && disk.total ? [
+          h('div', { class: 'storage-number' }, fmtBytes(disk.free), h('small', null, ' free')),
+          h('div', { class: 'bar' + (frac > 0.9 ? ' full' : ''), 'aria-hidden': 'true' },
+            h('div', { style: 'width:' + Math.min(100, frac * 100).toFixed(1) + '%' })),
+          h('div', { class: 'hint' }, Math.round(frac * 100) + '% used · ' + fmtBytes(disk.used) + ' of ' + fmtBytes(disk.total)),
+          frac > 0.9 ? h('p', { class: 'error', style: 'margin-top:8px' }, 'The backup drive is almost full. Free up space or move the root to a bigger drive.') : null,
+        ] : h('p', { class: 'hint' }, 'Drive capacity is unavailable.')),
+      h('img', { class: 'storage-art', src: '/static/drive.svg', alt: '' }));
+    const metric = (icon, label, value, href) => h('a', { class: 'card metric', href },
+      h('span', { class: 'metric-icon' }, glyph(icon)), h('span', { class: 'metric-label' }, label), h('strong', null, value));
+    const metrics = h('div', { class: 'overview-stats' },
+      metric('files', 'Files backed up', files.toLocaleString(), '#/files'),
+      metric('archive', 'Backup size', fmtBytes(bytes), '#/files'),
+      metric('devices', 'Paired devices', devices == null ? '—' : devices.length.toLocaleString(), '#/devices'));
 
     const server = h('div', { class: 'card' },
-      h('h3', null, 'Server'),
+      h('h2', null, 'Server details'),
       h('dl', { class: 'kv' },
         h('dt', null, 'Name'), h('dd', null, st.hostname || location.hostname),
         h('dt', null, 'Address'), h('dd', { class: 'mono' }, location.origin),
         h('dt', null, 'Server key'), h('dd', { class: 'mono' }, health && health.certFingerprint ? shortKey(health.certFingerprint) : 'none (plain HTTP)'),
         h('dt', null, 'Version'), h('dd', null, st.version),
         h('dt', null, 'Running since'), h('dd', null, fmtDate(st.started) + ' (' + fmtAgo(st.started).replace(' ago', '') + ')'),
-        h('dt', null, 'Devices'), h('dd', null, h('a', { href: '#/devices' }, devices.length + ' paired'))));
+        h('dt', null, 'Devices'), h('dd', null, h('a', { href: '#/devices' }, devices == null ? 'Unavailable' : devices.length + ' paired'))));
 
     const sources = h('div', { class: 'card wide' },
-      h('div', { class: 'row between' }, h('h3', null, 'Backups'), h('a', { href: '#/files', class: 'small' }, 'Browse files →')),
+      h('div', { class: 'row between' }, h('h2', null, 'Backup sources'), h('a', { href: '#/files', class: 'small' }, 'Browse files →')),
       st.sources.length === 0 ? h('div', { class: 'empty' }, 'No sources configured. Add them to homebackup.json on the server.') :
       h('table', null,
         h('thead', null, h('tr', null, h('th', null, 'Source'), h('th', { class: 'num' }, 'Files'), h('th', { class: 'num' }, 'Size'), h('th', null, 'Last sync'), h('th', null, 'Status'), h('th', null))),
@@ -439,17 +482,17 @@ async function renderOverview(params, main) {
             catch (e) { toast(friendly(e), 'err'); }
           } }, 'Sync now') : null))))));
 
-    const next = nextSteps(st, devices);
+    const next = devices != null ? nextSteps(st, devices) : null;
     // While its drive is busy the server answers with the numbers it last read.
     const old = st.asOf && Date.now() - new Date(st.asOf).getTime() > 90 * 1000;
     main.replaceChildren(
-      pageHead('Overview', h('button', { class: 'small', onclick: draw }, 'Refresh')),
+      pageHead('Overview', h('button', { class: 'small', onclick: draw }, glyph('refresh'), ' Refresh')),
       old ? h('p', { class: 'notice', style: 'margin-bottom:14px' },
         'The server is slow to answer right now, most likely because its backup drive is busy with something else. These numbers are from ' + fmtAgo(st.asOf) + '.') : null,
       problems.length ? h('div', { class: 'error', style: 'margin-bottom:14px' },
         h('b', null, problems.length === 1 ? 'One backup has a problem. ' : problems.length + ' backups have problems. '),
         problems.map(s => h('div', null, sourceName(s) + ': ' + s.lastError))) : null,
-      h('div', { class: 'cards' }, storage, server, sources, next));
+      storage, metrics, h('div', { class: 'cards overview-details' }, sources, server, next));
   };
   await draw();
   liveTimer = setInterval(() => draw().catch(() => {}), 20000);
@@ -485,7 +528,7 @@ function nextSteps(st, devices) {
     }
   }
   if (items.every(i => i.done)) items.push(step(true, 'All set', 'Everything is paired and syncing.'));
-  return h('div', { class: 'card wide' }, h('h3', null, 'Getting started'),
+  return h('div', { class: 'card' }, h('h2', null, 'Getting started'),
     h('ul', { class: 'checklist' }, items.map(i => h('li', null,
       h('span', { class: 'mark ' + (i.done ? 'ok' : 'muted') }, i.done ? '✓' : '○'),
       h('div', { class: 'grow' }, h('div', null, h('b', null, i.title)), h('div', { class: 'hint' }, i.text)),
@@ -507,7 +550,7 @@ async function sourcesList() {
 
 async function renderFiles(params, main) {
   const sources = await sourcesList();
-  if (!sources.length) { main.replaceChildren(pageHead('Files'), h('div', { class: 'empty' }, 'No sources configured.')); return; }
+  if (!sources.length) { main.replaceChildren(pageHead('Files'), pageEmpty('files', 'No sources configured.')); return; }
   const srcId = params.get('source') || (sources.find(s => s.type === 'drive') || sources[0]).id;
   const src = sources.find(s => s.id === srcId) || sources[0];
   const path = params.get('path') || '';
@@ -524,7 +567,7 @@ async function renderFiles(params, main) {
     crumbs.append(i === parts.length - 1 ? h('b', null, p) : h('a', { href: '#', onclick: e => { e.preventDefault(); nav('files', { source: src.id, path: sub }); } }, p));
   });
 
-  const body = h('div');
+  const body = h('div', { class: 'table-scroll' });
   const fileInput = h('input', { type: 'file', multiple: true, style: 'display:none', onchange: () => uploadFiles(src, path, [...fileInput.files], body).then(load) });
   const toolbar = h('div', { class: 'toolbar' },
     trash ? h('button', { class: 'small', onclick: () => nav('files', { source: src.id }) }, '← Back to files') :
@@ -795,7 +838,7 @@ async function uploadOne(src, dir, file, onProgress) {
 async function renderPhotoFolders(params, main) {
   const sources = (await sourcesList()).filter(s => s.type === 'device-upload' || s.type === 'gphotos-takeout' || s.type === 'icloud-local');
   if (!sources.length) {
-    main.replaceChildren(pageHead('Photos'), h('div', { class: 'empty' }, 'No photo sources yet. Add a device-upload source for your iPhone, or a gphotos-takeout source for Google Photos.'));
+    main.replaceChildren(pageHead('Photos'), pageEmpty('photos', 'No photo sources yet. Add a device-upload source for your iPhone, or a gphotos-takeout source for Google Photos.'));
     return;
   }
   const src = sources.find(s => s.id === params.get('source')) || sources[0];
@@ -875,7 +918,7 @@ async function renderPhotos(params, main) {
   }
   const months = (tl.months || []).map(m => ({ key: m.month, count: m.count, items: null, loading: null, shown: false }));
   if (!months.length) {
-    main.replaceChildren(pageHead('Photos'), h('div', { class: 'empty' }, 'No photos yet. Put pictures in My Files, or turn on backup in the HomeBackup app on your iPhone.'));
+    main.replaceChildren(pageHead('Photos'), pageEmpty('photos', 'No photos yet. Put pictures in My Files, or turn on backup in the HomeBackup app on your iPhone.'));
     return;
   }
   const years = months[months.length - 1].key.slice(0, 4) + (months[0].key.slice(0, 4) !== months[months.length - 1].key.slice(0, 4) ? ' – ' + months[0].key.slice(0, 4) : '');
@@ -1541,9 +1584,90 @@ async function createAlbum(ids) {
   nav('albums', { id: album.id });
 }
 
+function automaticAlbumDialog(album) {
+  const previous = album?.rule || {};
+  const name = h('input', { required: true, maxlength: 200, value: album?.title || '' });
+  const kind = h('select', null, [
+    ['tag', 'Tag'], ['person', 'Person name'], ['place', 'Place'], ['date', 'Date range'],
+  ].map(([value, label]) => h('option', { value }, label)));
+  kind.value = previous.kind || 'tag';
+  const value = h('input', { value: previous.value || '', required: true });
+  const place = h('select', { required: true });
+  const from = h('input', { type: 'date', value: previous.from || '' });
+  const through = h('input', { type: 'date', value: previous.through || '' });
+  const field = (label, control) => h('label', { class: 'album-field' }, label, control);
+  const fields = h('div', { class: 'rule-fields' });
+  const error = h('p', { class: 'error hidden', role: 'alert' });
+  let placesLoaded = false;
+  async function fillPlaces() {
+    if (placesLoaded) return;
+    place.replaceChildren(h('option', { value: '' }, 'Loading places…'));
+    try {
+      const result = await api('GET', '/places?limit=2000');
+      const groups = [['Countries', result.countries], ['Regions', result.regions], ['Towns', result.towns]];
+      place.replaceChildren(h('option', { value: '' }, result.located ? 'Choose a place' : 'No places in the library yet'),
+        groups.filter(([, list]) => list.length).map(([label, list]) => h('optgroup', { label },
+          list.map(g => h('option', { value: g.key }, g.label)))));
+      if (previous.kind === 'place') {
+        if (![...place.options].some(o => o.value === previous.value)) place.add(new Option(previous.value, previous.value));
+        place.value = previous.value;
+      }
+      placesLoaded = true;
+    } catch (e) {
+      place.replaceChildren(h('option', { value: '' }, 'Places unavailable'));
+      showError(e);
+    }
+  }
+  function showError(e) {
+    error.textContent = friendly(e);
+    error.classList.remove('hidden');
+  }
+  function drawFields() {
+    error.classList.add('hidden');
+    if (kind.value === 'date') {
+      fields.replaceChildren(field('From', from), field('Through', through),
+        h('p', { class: 'hint' }, 'Dates are inclusive. You can leave one end open.'));
+    } else if (kind.value === 'place') {
+      fields.replaceChildren(field('Place', place));
+      fillPlaces();
+    } else {
+      fields.replaceChildren(field(kind.value === 'tag' ? 'Tag to match' : 'Person name to match', value));
+    }
+  }
+  kind.addEventListener('change', () => {
+    value.value = kind.value === previous.kind ? previous.value || '' : '';
+    drawFields();
+  });
+  const save = h('button', { type: 'submit', class: 'primary' }, album ? 'Save rule' : 'Create album');
+  const form = h('form', { class: 'stack', onsubmit: async e => {
+    e.preventDefault();
+    const rule = { kind: kind.value };
+    if (rule.kind === 'date') {
+      if (!from.value && !through.value) { showError(new Error('Choose a start or end date.')); return; }
+      if (from.value && through.value && from.value > through.value) { showError(new Error('The end date must be on or after the start date.')); return; }
+      if (from.value) rule.from = from.value;
+      if (through.value) rule.through = through.value;
+    } else {
+      rule.value = rule.kind === 'place' ? place.value : value.value.trim();
+    }
+    save.disabled = true;
+    try {
+      const result = await api(album ? 'PATCH' : 'POST', album ? albumURL(album.id) : '/albums', { title: name.value, rule });
+      closeModal();
+      if (album) route(); else nav('albums', { id: result.id });
+    } catch (e) { save.disabled = false; showError(e); }
+  } }, h('h2', null, album ? 'Edit automatic album' : 'New automatic album'),
+  h('p', { class: 'hint' }, 'Pictures enter or leave this album as they match your rule.'),
+  field('Album name', name), field('Match by', kind), fields, error,
+  h('div', { class: 'modal-actions' }, h('button', { type: 'button', onclick: closeModal }, 'Cancel'), save));
+  openModal(form);
+  drawFields();
+  name.focus();
+}
+
 async function chooseAlbum(ids) {
   const { albums } = await api('GET', '/albums');
-  const manual = albums.filter(a => !a.imported);
+  const manual = albums.filter(a => !a.imported && !a.rule);
   if (!manual.length) return createAlbum(ids);
   const select = h('select', { 'aria-label': 'Album' }, manual.map(a => h('option', { value: a.id }, a.title)));
   const save = h('button', { class: 'primary', onclick: async () => {
@@ -1570,20 +1694,20 @@ async function renderAlbums(params, main) {
     try { ({ albums } = await api('GET', '/albums')); }
     catch (e) {
       if (e.code !== 'not_enabled') throw e;
-      page.replaceChildren(pageHead('Albums'), h('p', { class: 'empty' },
+      page.replaceChildren(pageHead('Albums'), pageEmpty('albums',
         'To use albums, enable the photo index in the server configuration.'));
       return;
     }
     const group = (title, list) => list.length ? h('section', { class: 'explore-group' },
-      h('h2', null, title), h('div', { class: 'explore-row' }, list.map(a => {
+      h('h2', null, title), h('div', { class: 'explore-row album-grid' }, list.map(a => {
         const img = a.cover ? h('img', { alt: '', loading: 'lazy' }) : null;
         if (img) lazyThumb(img, a.cover, 'small');
         return h('a', { class: 'explore-tile', href: '#/albums?id=' + encodeURIComponent(a.id) },
-          img, h('div', { class: 'label' }, a.title, h('small', null, a.count.toLocaleString() + (a.count === 1 ? ' picture' : ' pictures'))));
+          img || glyph(a.rule ? 'auto' : 'albums'), h('div', { class: 'label' }, a.title, h('small', null, a.count.toLocaleString() + (a.count === 1 ? ' picture' : ' pictures'))));
       }))) : null;
-    page.replaceChildren(pageHead('Albums', h('button', { class: 'primary', onclick: () => createAlbum([]).catch(e => toast(friendly(e), 'err')) }, 'New album')),
-      group('My albums', albums.filter(a => !a.imported)), group('Google Takeout', albums.filter(a => a.imported)),
-      albums.length ? null : h('p', { class: 'empty' }, 'Create an album or select pictures in Photos to start one.'));
+    page.replaceChildren(pageHead('Albums', h('button', { onclick: () => automaticAlbumDialog() }, glyph('auto'), ' Automatic album'), h('button', { class: 'primary', onclick: () => createAlbum([]).catch(e => toast(friendly(e), 'err')) }, glyph('plus'), ' New album')),
+      group('My albums', albums.filter(a => !a.imported && !a.rule)), group('Automatic albums', albums.filter(a => a.rule)), group('Google Takeout', albums.filter(a => a.imported)),
+      albums.length ? null : pageEmpty('albums', 'Create an album or select pictures in Photos to start one.'));
     return;
   }
   const url = albumURL(id);
@@ -1598,7 +1722,7 @@ async function renderAlbums(params, main) {
     await api('PATCH', url, { remove: ids });
     route();
   };
-  const sel = selectionFor(grid, holder, () => a.title, { remove: a.imported ? null : remove });
+  const sel = selectionFor(grid, holder, () => a.title, { remove: a.imported || a.rule ? null : remove });
   const action = (label, fn) => h('button', { class: 'small', onclick: () => fn().catch(e => toast(friendly(e), 'err')) }, label);
   const rename = async () => {
     const title = await promptBox('Rename album', 'Album name', a.title, 'Save');
@@ -1615,8 +1739,11 @@ async function renderAlbums(params, main) {
   page.replaceChildren(h('a', { href: '#/albums' }, '← Albums'),
     pageHead(a.title, count, a.count ? h('button', { class: 'small', onclick: sel.toggle }, 'Select') : null,
       a.imported ? null : [
-        h('button', { class: 'small', onclick: () => nav('photos', { album: id }) }, 'Add photos'),
-        action('Rename', rename), action('Delete album', erase)]),
+        a.rule ? h('button', { class: 'small', onclick: () => automaticAlbumDialog(a) }, 'Edit rule') : [
+          h('button', { class: 'small', onclick: () => nav('photos', { album: id }) }, 'Add photos'), action('Rename', rename)], action('Delete album', erase)]),
+    a.rule ? h('p', { class: 'rule-note' }, glyph('auto'), a.rule.kind === 'date'
+      ? 'Date range · ' + [a.rule.from || 'Beginning', a.rule.through || 'No end date'].join(' – ')
+      : (a.rule.kind === 'place' ? 'Place' : a.rule.kind === 'person' ? 'Person' : 'Tag') + ' · ' + a.rule.value) : null,
     holder, grid, more);
   function append(result) {
     const from = items.length;
@@ -1625,7 +1752,7 @@ async function renderAlbums(params, main) {
     sel.paint();
     const total = result.album.count;
     count.textContent = total.toLocaleString() + (total === 1 ? ' picture' : ' pictures');
-    if (!total) grid.replaceChildren(h('p', { class: 'empty' }, 'No pictures in this album.'));
+    if (!total) grid.replaceChildren(pageEmpty(a.rule ? 'auto' : 'albums', a.rule ? 'No pictures currently match this rule.' : 'No pictures in this album.'));
     more.replaceChildren();
     if (items.length < total && result.items.length) {
       const button = action('Show more', async () => {
@@ -1762,14 +1889,14 @@ async function renderShared(params, main) {
     try { r = await api('GET', '/shares'); }
     catch (e) {
       if (e.status !== 404) throw e;
-      main.replaceChildren(pageHead('Shared'), h('div', { class: 'empty' }, 'This server is too old for sharing. Update homebackupd.'));
+      main.replaceChildren(pageHead('Shared'), pageEmpty('shared', 'This server is too old for sharing. Update homebackupd.'));
       return;
     }
     const shares = r.shares || [];
     main.replaceChildren(
       pageHead('Shared'),
       h('p', { class: 'hint' }, 'Links to view-only albums. To make one, search or open a folder, choose Select, pick pictures, then Share.'),
-      h('div', { class: 'card' }, shares.length === 0 ? h('div', { class: 'empty' }, 'Nothing is shared.') :
+      h('div', { class: 'card' }, shares.length === 0 ? pageEmpty('shared', 'Nothing is shared.') :
         h('table', null,
           h('thead', null, h('tr', null, h('th', null, 'Album'), h('th', { class: 'num' }, 'Pictures'), h('th', null, 'Limits'), h('th', { class: 'num' }, 'Views'), h('th', null))),
           h('tbody', null, shares.map(sh => h('tr', null,
@@ -1862,13 +1989,13 @@ async function renderExplore(params, main) {
   try { r = await api('GET', '/search/explore'); }
   catch (e) {
     if (e.status !== 404) throw e;
-    main.replaceChildren(pageHead('Explore'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+    main.replaceChildren(pageHead('Explore'), pageEmpty('explore', e.code === 'not_enabled'
       ? 'Explore needs photo search. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
       : 'This server is too old for Explore. Update homebackupd.'));
     return;
   }
   if (!r.indexed) {
-    main.replaceChildren(pageHead('Explore'), h('div', { class: 'empty' }, 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
+    main.replaceChildren(pageHead('Explore'), pageEmpty('explore', 'Nothing is described yet. The server works through your photos in the background; come back in a while.'));
     return;
   }
   const tile = (label, count, cover, onclick) => {
@@ -2067,13 +2194,13 @@ async function renderMap(params, main) {
   try { pl = await api('GET', '/places?limit=2000'); }
   catch (e) {
     if (e.status !== 404) throw e;
-    main.replaceChildren(pageHead('Map'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+    main.replaceChildren(pageHead('Map'), pageEmpty('map', e.code === 'not_enabled'
       ? 'The map needs the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
       : 'This server is too old for the map. Update homebackupd.'));
     return;
   }
   if (!pl.located) {
-    main.replaceChildren(pageHead('Map'), h('div', { class: 'empty' }, 'No picture says where it was taken yet. Photos from a phone usually do; the server reads that in the background.'));
+    main.replaceChildren(pageHead('Map'), pageEmpty('map', 'No picture says where it was taken yet. Photos from a phone usually do; the server reads that in the background.'));
     return;
   }
   const tiles = pl.tiles && pl.tiles.url ? pl.tiles : null;
@@ -2458,9 +2585,8 @@ async function renderMap(params, main) {
   });
   const onResize = () => { redraw(); clearTimeout(moveTimer); moveTimer = setTimeout(refresh, 180); };
   window.addEventListener('resize', onResize);
-  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-  scheme.addEventListener('change', redraw);
-  onLeave(() => { window.removeEventListener('resize', onResize); scheme.removeEventListener('change', redraw); clearTimeout(moveTimer); });
+  window.addEventListener('hb-themechange', redraw);
+  onLeave(() => { window.removeEventListener('resize', onResize); window.removeEventListener('hb-themechange', redraw); clearTimeout(moveTimer); });
 
   draw(); // measures the map
   const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon')), zz = parseFloat(params.get('z'));
@@ -2506,14 +2632,14 @@ async function renderPeople(params, main) {
   try { r = await api('GET', '/people' + (params.get('hidden') ? '?hidden=1' : '')); }
   catch (e) {
     if (e.status !== 404) throw e;
-    main.replaceChildren(pageHead('People'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+    main.replaceChildren(pageHead('People'), pageEmpty('people', e.code === 'not_enabled'
       ? 'People need the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
       : 'This server is too old for people. Update homebackupd.'));
     return;
   }
   const people = r.people || [];
   if (!people.length) {
-    main.replaceChildren(pageHead('People'), h('div', { class: 'empty' },
+    main.replaceChildren(pageHead('People'), pageEmpty('people',
       !r.enabled && !r.faces ? 'The server groups the faces in your pictures into people once a face service is set up: see "People" in the README, add "faces" to the "search" section of homebackup.json, and restart homebackupd.'
         : r.left ? 'Looking for faces: ' + r.left.toLocaleString() + ' pictures to go. People appear here as they are found.'
         : 'No people found in your pictures yet.'));
@@ -2874,7 +3000,8 @@ function miniMap(places) {
   loadWorld().then(w => { world = w; draw(); }).catch(() => {});
   const ro = new ResizeObserver(draw);
   ro.observe(wrap);
-  onLeave(() => ro.disconnect());
+  window.addEventListener('hb-themechange', draw);
+  onLeave(() => { ro.disconnect(); window.removeEventListener('hb-themechange', draw); });
   return wrap;
 }
 
@@ -2883,12 +3010,12 @@ async function renderSummary(params, main) {
   try { s = await api('GET', '/summary'); }
   catch (e) {
     if (e.status !== 404) throw e;
-    main.replaceChildren(pageHead('Summary'), h('div', { class: 'empty' }, e.code === 'not_enabled'
+    main.replaceChildren(pageHead('Summary'), pageEmpty('summary', e.code === 'not_enabled'
       ? 'The summary needs the photo index. Add a "search" section to homebackup.json on the server (see the README), then restart homebackupd.'
       : 'This server is too old for the summary. Update homebackupd.'));
     return;
   }
-  if (!s.pictures) { main.replaceChildren(pageHead('Summary'), h('div', { class: 'empty' }, 'No photos yet.')); return; }
+  if (!s.pictures) { main.replaceChildren(pageHead('Summary'), pageEmpty('summary', 'No photos yet.')); return; }
   const places = await api('GET', '/places?limit=2000').catch(() => ({}));
   const first = wallDate(s.first), last = wallDate(s.last);
   const longDate = d => d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
@@ -2972,7 +3099,7 @@ async function renderDevices(params, main) {
     main.replaceChildren(
       pageHead('Devices', h('button', { class: 'primary', onclick: addDevice }, 'Add a device')),
       h('p', { class: 'hint' }, 'Every paired phone, Mac, and browser has its own key. Revoke one and it is signed out immediately.'),
-      h('div', { class: 'card' }, devices.length === 0 ? h('div', { class: 'empty' }, 'No devices paired yet.') :
+      h('div', { class: 'card' }, devices.length === 0 ? pageEmpty('devices', 'No devices paired yet.') :
         h('table', null,
           h('thead', null, h('tr', null, h('th', null, 'Device'), h('th', null, 'Type'), h('th', null, 'Paired'), h('th', null, 'Last seen'), h('th', null))),
           h('tbody', null, devices.map(d => h('tr', null,

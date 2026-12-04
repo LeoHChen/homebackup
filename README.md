@@ -220,6 +220,10 @@ To use another certificate (for example from `tailscale cert`), set
 
 Open the server's address in a browser on your home network, for example
 `https://macmini.local:8420/`. The server log prints this URL at startup.
+Use the appearance control in the navigation menu to choose **Light**, **Dark**,
+or **System**. System follows your device. The browser remembers your choice
+for the dashboard, sign-in screen, and shared albums on that server address.
+
 The dashboard shows:
 
 - **Overview:** free space on the backup drive, each backup with its size,
@@ -234,7 +238,10 @@ The dashboard shows:
   in a photo grid. You can rename a manual album or remove pictures from it.
   The catalog keeps membership by content hash, so moving a file or rebuilding
   the photo index preserves your albums. Imported albums with the same name
-  appear together.
+  appear together. Choose **Automatic album** to match a person name, place,
+  tag, or inclusive date range. Membership follows the current library. Person
+  rules match names from Google Takeout and named face groups. Use **Edit rule**
+  to update the name if you rename a person.
 - **Search:** the box at the top of the menu finds photos and videos by
   what is in them, once [search is set up](#search-photos-by-description).
   Ask in a sentence: "videos from our trip last summer", "the latest

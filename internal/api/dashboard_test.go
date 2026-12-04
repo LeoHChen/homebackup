@@ -90,6 +90,9 @@ func TestDashboardServed(t *testing.T) {
 		{"/", 200, "text/html", "HomeBackup"},
 		{"/static/app.js", 200, "javascript", "api/v1"},
 		{"/static/style.css", 200, "text/css", ""},
+		{"/static/appearance.js", 200, "javascript", "hb.appearance"},
+		{"/static/icons.svg", 200, "image/svg+xml", "symbol"},
+		{"/static/drive.svg", 200, "image/svg+xml", "<svg"},
 		{"/favicon.ico", 200, "image/svg+xml", "<svg"},
 		{"/nope", 404, "", ""},
 		{"/api/v1/nope", 404, "", ""},
@@ -112,7 +115,7 @@ func TestDashboardServed(t *testing.T) {
 	// is never kept.
 	resp := get(t, ts.URL+"/", "")
 	page, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{`src="/static/app.js?v=1.2.3-4-gabc"`, `href="/static/style.css?v=1.2.3-4-gabc"`, `<meta name="hb-version" content="1.2.3-4-gabc">`} {
+	for _, want := range []string{`src="/static/appearance.js?v=1.2.3-4-gabc"`, `src="/static/app.js?v=1.2.3-4-gabc"`, `href="/static/style.css?v=1.2.3-4-gabc"`, `<meta name="hb-version" content="1.2.3-4-gabc">`} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("the page lacks %s", want)
 		}

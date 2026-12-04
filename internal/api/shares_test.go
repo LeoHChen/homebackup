@@ -192,12 +192,14 @@ func TestShareAlbum(t *testing.T) {
 func TestSharePageRouting(t *testing.T) {
 	ts := newTestServerWithUI(t)
 	for path, want := range map[string]string{
-		"/s/AbCdEfGh2345":         "<title>Shared album</title>",
-		"/s/_static/share.js":     "'/unlock'",
-		"/s/_static/style.css":    ".share-page",
-		"/":                       "<title>HomeBackup</title>",
-		"/s/":                     "404",
-		"/s/AbCdEfGh2345/nothing": "404",
+		"/s/AbCdEfGh2345":          "<title>Shared album</title>",
+		"/s/_static/share.js":      "'/unlock'",
+		"/s/_static/appearance.js": "hb.appearance",
+		"/s/_static/icons.svg":     "<symbol",
+		"/s/_static/style.css":     ".share-page",
+		"/":                        "<title>HomeBackup</title>",
+		"/s/":                      "404",
+		"/s/AbCdEfGh2345/nothing":  "404",
 	} {
 		resp := get(t, ts+path, "")
 		b, _ := io.ReadAll(resp.Body)

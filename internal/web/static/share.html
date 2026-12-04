@@ -8,14 +8,22 @@
 <meta name="referrer" content="no-referrer">
 <title>Shared album</title>
 <link rel="icon" href="/s/_static/icon.svg" type="image/svg+xml">
+<script src="/s/_static/appearance.js"></script>
 <link rel="stylesheet" href="/s/_static/style.css">
 </head>
 <body class="share-page">
 <header class="share-head">
+  <img src="/s/_static/icon.svg" alt="HomeBackup" width="42" height="42">
   <div>
     <h1 id="title">Shared album</h1>
     <div id="sub" class="hint"></div>
   </div>
+  <fieldset class="theme-picker">
+    <legend class="sr-only">Appearance</legend>
+    <button type="button" data-theme-choice="system" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/s/_static/icons.svg#system"></use></svg>System</button>
+    <button type="button" data-theme-choice="light" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/s/_static/icons.svg#light"></use></svg>Light</button>
+    <button type="button" data-theme-choice="dark" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/s/_static/icons.svg#dark"></use></svg>Dark</button>
+  </fieldset>
 </header>
 <main id="main" class="share-main"><p class="muted">Loading…</p></main>
 <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true">

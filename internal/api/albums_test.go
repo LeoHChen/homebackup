@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
+	"github.com/LeoHChen/homebackup/internal/search"
 )
 
 func TestManualAndTakeoutAlbums(t *testing.T) {
@@ -117,4 +118,85 @@ func TestAlbumVideoBecomesLivePhoto(t *testing.T) {
 	if len(decode[struct{ Items []TimelineItemJSON }](t, b).Items) != 0 {
 		t.Fatal(string(b))
 	}
+}
+
+func TestAutomaticAlbums(t *testing.T) {
+	e, idx := newSearchEnv(t)
+	ctx := context.Background()
+	req := func(method, path string, data any, status int) []byte {
+		t.Helper()
+		resp, b := e.req(t, method, "/api/v1/"+path, "admin", jsonBody(data), nil)
+		if resp.StatusCode != status {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, status, b)
+		}
+		return b
+	}
+	firstDay := time.Date(2024, 3, 1, 23, 59, 0, 0, time.UTC)
+	photo := func(name string, day time.Time) FileJSON {
+		t.Helper()
+		_, b := e.upload(t, "admin", map[string]any{"source": "files", "path": name}, []byte(name))
+		f := decode[FileJSON](t, b)
+		if err := idx.SetMeta(ctx, f.SHA256, search.Meta{Taken: day, HasGPS: true, Lat: 35.01, Lon: 135.77}); err != nil {
+			t.Fatal(err)
+		}
+		if err := idx.Put(ctx, search.Entry{SHA256: f.SHA256, Labels: search.Labels{Tags: []string{"dogs"}}, IndexedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.eng.Catalog.PutOrigin(ctx, catalog.Origin{SHA256: f.SHA256, People: []string{"Anna"}}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	first := photo("first.jpg", firstDay)
+	create := func(title string, r catalog.AlbumRule) string {
+		return "albums/" + decode[map[string]string](t, req("POST", "albums", map[string]any{"title": title, "rule": r}, 201))["id"]
+	}
+	assertItems := func(path string, ids ...string) {
+		t.Helper()
+		result := decode[struct {
+			Album albumView
+			Items []TimelineItemJSON
+		}](t, req("GET", path, nil, 200))
+		if result.Album.Rule == nil || result.Album.Count != len(ids) || len(result.Items) != len(ids) {
+			t.Fatalf("%s: %+v", path, result)
+		}
+		for i, id := range ids {
+			if result.Items[i].ID != id {
+				t.Fatalf("%s: item %d = %s, want %s", path, i, result.Items[i].ID, id)
+			}
+		}
+	}
+	date := create("March", catalog.AlbumRule{Kind: "date", From: "2024-03-01", Through: "2024-03-01"})
+	tag := create("Dogs", catalog.AlbumRule{Kind: "tag", Value: " Dog "})
+	person := create("Anna", catalog.AlbumRule{Kind: "person", Value: "anna"})
+	place := create("Japan", catalog.AlbumRule{Kind: "place", Value: "JP"})
+	for _, path := range []string{date, tag, person, place} {
+		assertItems(path, first.ID)
+	}
+	second := photo("second.jpg", firstDay.Add(time.Minute))
+	assertItems(date, first.ID)
+	for _, path := range []string{tag, person, place} {
+		assertItems(path, second.ID, first.ID)
+	}
+	req("PATCH", date, map[string]any{"rule": catalog.AlbumRule{Kind: "date", From: "2024-03-02"}}, 200)
+	assertItems(date, second.ID)
+	req("PATCH", date, map[string]any{"rule": catalog.AlbumRule{Kind: "date", From: "2024-03-02", Through: "2024-03-01"}}, 400)
+	for _, rule := range []catalog.AlbumRule{{Kind: "date"}, {Kind: "date", Through: "2023-02-29"}, {Kind: "tag", Value: " "}, {Kind: "other", Value: "abc"}} {
+		req("POST", "albums", map[string]any{"title": "Invalid", "rule": rule}, 400)
+	}
+	req("PATCH", date, map[string]any{"add": []string{first.ID}}, 400)
+	req("POST", "albums", map[string]any{"title": "Mixed", "rule": catalog.AlbumRule{Kind: "tag", Value: "dogs"}, "add": []string{first.ID}}, 400)
+	assertItems(date, second.ID)
+	manual := "albums/" + decode[map[string]string](t, req("POST", "albums", map[string]any{"title": "Keep", "add": []string{first.ID}}, 201))["id"]
+	req("PATCH", manual, map[string]any{"title": "Discard", "rule": catalog.AlbumRule{Kind: "tag", Value: "dogs"}}, 400)
+	if a := decode[struct{ Album albumView }](t, req("GET", manual, nil, 200)).Album; a.Title != "Keep" || a.Count != 1 || a.Rule != nil {
+		t.Fatalf("manual changed: %+v", a)
+	}
+	req("DELETE", "files/"+first.ID, nil, 204)
+	assertItems(tag, second.ID)
+	req("PATCH", tag, map[string]any{"rule": catalog.AlbumRule{Kind: "tag", Value: "trees"}}, 200)
+	assertItems(tag)
+	req("DELETE", tag, nil, 204)
+	req("GET", tag, nil, 404)
+	req("GET", "files/"+second.ID+"/content", nil, 200)
 }

@@ -5,20 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
 	"github.com/LeoHChen/homebackup/internal/search"
 )
 
 type albumView struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Imported bool   `json:"imported"`
-	Count    int    `json:"count"`
-	Cover    string `json:"cover,omitempty"`
+	ID       string             `json:"id"`
+	Title    string             `json:"title"`
+	Imported bool               `json:"imported"`
+	Rule     *catalog.AlbumRule `json:"rule,omitempty"`
+	Count    int                `json:"count"`
+	Cover    string             `json:"cover,omitempty"`
 	items    []*search.Item
 }
 
@@ -44,12 +47,16 @@ func importedAlbum(title string, items []*search.Item) *albumView {
 
 // Resolve catalog memberships against the live, date-ordered library. A video
 // added before its Live Photo still arrived now belongs to the paired tile.
-func manualAlbumViews(manual []catalog.Album, lib *search.Library) []*albumView {
-	albums := make([]*albumView, 0, len(manual))
+func localAlbumViews(local []catalog.Album, lib *search.Library, people *search.People) []*albumView {
+	albums := make([]*albumView, 0, len(local))
 	byHash := make(map[string][]*albumView)
-	for _, a := range manual {
-		v := &albumView{ID: strconv.FormatInt(a.ID, 10), Title: a.Title}
+	for _, a := range local {
+		v := &albumView{ID: strconv.FormatInt(a.ID, 10), Title: a.Title, Rule: a.Rule}
 		albums = append(albums, v)
+		if a.Rule != nil {
+			v.items = ruleItems(*a.Rule, lib, people)
+			continue
+		}
 		for _, sha := range a.Hashes {
 			byHash[sha] = append(byHash[sha], v)
 		}
@@ -70,6 +77,63 @@ func manualAlbumViews(manual []catalog.Album, lib *search.Library) []*albumView 
 		}
 	}
 	return albums
+}
+
+// Resolve each rule against the same live library snapshot and timeline order.
+func ruleItems(rule catalog.AlbumRule, lib *search.Library, people *search.People) []*search.Item {
+	var matches func(*search.Item) bool
+	switch rule.Kind {
+	case "tag":
+		has := search.TagMatcher(rule.Value)
+		matches = func(it *search.Item) bool { return has(it.Tags) }
+	case "place":
+		group := lib.Group(rule.Value)
+		if group == nil {
+			return nil
+		}
+		matches = func(it *search.Item) bool { return group.Contains(it.Place) }
+	case "date":
+		matches = func(it *search.Item) bool {
+			day := it.Taken.Format(time.DateOnly)
+			return (rule.From == "" || day >= rule.From) && (rule.Through == "" || day <= rule.Through)
+		}
+	case "person":
+		named := func(name string) bool { return strings.EqualFold(name, rule.Value) }
+		matches = func(it *search.Item) bool {
+			return (it.Origin != nil && slices.ContainsFunc(it.Origin.People, named)) ||
+				slices.ContainsFunc(people.Names(it.File.SHA256), named)
+		}
+	default:
+		return nil
+	}
+	var out []*search.Item
+	for _, it := range lib.Items {
+		if matches(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func validAlbumRule(rule *catalog.AlbumRule) bool {
+	rule.Value = strings.TrimSpace(rule.Value)
+	switch rule.Kind {
+	case "tag", "place", "person":
+		return rule.Value != "" && len(rule.Value) <= 512 && rule.From == "" && rule.Through == ""
+	case "date":
+		if rule.Value != "" || (rule.From == "" && rule.Through == "") {
+			return false
+		}
+		for _, d := range []string{rule.From, rule.Through} {
+			if d != "" {
+				if _, err := time.Parse(time.DateOnly, d); err != nil {
+					return false
+				}
+			}
+		}
+		return rule.Through == "" || rule.From <= rule.Through
+	}
+	return false
 }
 
 func (s *Server) readAlbums(w http.ResponseWriter, r *http.Request) {
@@ -93,12 +157,20 @@ func (s *Server) readAlbums(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		manual, err := s.Engine.Catalog.Albums(r.Context(), id)
+		local, err := s.Engine.Catalog.Albums(r.Context(), id)
 		if err != nil {
 			s.internalError(w, err)
 			return
 		}
-		albums = manualAlbumViews(manual, lib)
+		var people *search.People
+		if slices.ContainsFunc(local, func(a catalog.Album) bool { return a.Rule != nil && a.Rule.Kind == "person" }) {
+			people, err = s.photoSearch().Service.Index.People(r.Context())
+			if err != nil {
+				s.internalError(w, err)
+				return
+			}
+		}
+		albums = localAlbumViews(local, lib, people)
 		if key == "" {
 			for title, items := range lib.TakeoutAlbums {
 				albums = append(albums, importedAlbum(title, items))
@@ -163,14 +235,19 @@ func (s *Server) saveAlbum(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var req struct {
-		Title  *string  `json:"title"`
-		Add    []string `json:"add"`
-		Remove []string `json:"remove"`
+		Rule   *catalog.AlbumRule `json:"rule"`
+		Title  *string            `json:"title"`
+		Add    []string           `json:"add"`
+		Remove []string           `json:"remove"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid album request")
+		return
+	}
+	if req.Rule != nil && !validAlbumRule(req.Rule) {
+		writeError(w, http.StatusBadRequest, "bad_request", "choose a person, place, tag, or valid date range")
 		return
 	}
 	if req.Title != nil {
@@ -208,7 +285,11 @@ func (s *Server) saveAlbum(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	saved, err := s.Engine.Catalog.SaveAlbum(r.Context(), id, req.Title, add, remove)
+	saved, err := s.Engine.Catalog.SaveAlbum(r.Context(), id, req.Title, req.Rule, add, remove)
+	if errors.Is(err, catalog.ErrAlbumMode) {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	if errors.Is(err, catalog.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "album not found")
 		return
