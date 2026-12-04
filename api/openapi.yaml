@@ -983,7 +983,8 @@ paths:
         - { name: tag, in: query, schema: { type: string }, description: "Without q: every picture with exactly this tag, newest folder first (mode is then \"tag\" and the response has total and offset)" }
         - { name: kind, in: query, schema: { type: string, enum: [photo, screenshot, document, other] }, description: "Without q: every picture of this kind" }
         - { name: offset, in: query, schema: { type: integer, default: 0 }, description: "Number of displayable results to skip" }
-        - { name: page, in: query, schema: { type: string }, description: "Continue a saved result order using offset and limit." }
+        - { name: page, in: query, schema: { type: string }, description: "Continue a saved result order using after or offset and limit." }
+        - { name: after, in: query, schema: { type: string }, description: "With page, continue past this file ID even if it has since been hidden." }
         - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 300 } }
         - { name: source, in: query, schema: { type: string }, description: "Only files in this source" }
         - { name: sort, in: query, schema: { type: string, enum: [relevance, newest, oldest] }, description: "The order of the results, whatever the request says. Default: what the request asks for, else best match first." }
@@ -1000,6 +1001,18 @@ paths:
                   total: { type: integer, description: "Number of displayable results after filtering and grouping" }
                   offset: { type: integer }
                   page: { type: string, description: "Short-lived snapshot identifier for retrieving more results" }
+                  hidden:
+                    type: array
+                    description: Previously rejected photos with a live copy for this query. Available for undo and reason edits.
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        sha256: { type: string }
+                        label: { type: string }
+                        reason: { type: string }
+                        rank: { type: integer }
+                        mode: { type: string }
                   mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, place, kind, or camera, and every such picture is listed." }
                   translated: { type: string, description: "The English form of a query asked in another language" }
                   canThink: { type: boolean, description: "With plain: the model has not read this request; the same search without plain asks it" }
@@ -1042,6 +1055,7 @@ paths:
   /search/feedback/{id}:
     put:
       summary: Set or clear the owner's judgment for this query and photo
+      description: A bad rating excludes all copies of the photo from this query in every sort order. Clearing the rating makes the photo eligible again.
       parameters:
         - { $ref: "#/components/parameters/FileId" }
       requestBody:
@@ -1139,6 +1153,7 @@ paths:
         them with a stack field; this returns all, in the order they were
         taken. Stack IDs change as pictures arrive: 404 means reload.
       parameters:
+        - { name: q, in: query, schema: { type: string }, description: Omit members rated as poor matches for this search }
         - { name: collection, in: query, schema: { type: string, enum: [timeline] }, description: Limit the stack to unarchived members }
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:

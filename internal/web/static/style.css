@@ -549,4 +549,9 @@ button.heat-cell:hover, button.heat-cell:focus-visible { outline: 2px solid var(
 
 .search-rating { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 0 8px 8px; }
 .search-rating button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
-.search-rating select { max-width: 100%; font-size: 12px; }
+.hidden-matches { margin: 0 0 14px; }
+.hidden-matches summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.hidden-matches-list { margin-top: 8px; max-height: 16rem; overflow: auto; }
+.hidden-match { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.hidden-match span { flex: 1 1 15rem; overflow-wrap: anywhere; }
+.hidden-match select { max-width: 100%; font-size: 12px; }

@@ -37,6 +37,7 @@ func TestRankedSearchPagesAndFeedback(t *testing.T) {
 		Total      int
 		Items      []SearchItemJSON
 		Page       string
+		Hidden     []hiddenSearchResult
 		Understood UnderstoodJSON
 	}
 	q := "garden; no men or women"
@@ -80,24 +81,49 @@ func TestRankedSearchPagesAndFeedback(t *testing.T) {
 	rate(good, "good", "")
 	rate(good, "good", "")
 	judged := get(base)
-	if judged.Items[0].File.ID != good || judged.Items[0].Rating != "good" || judged.Items[3].File.ID != bad || judged.Items[3].Reason != "excluded-subject" {
+	if len(judged.Items) != 3 || judged.Total != 3 || judged.Items[0].File.ID != good || judged.Items[0].Rating != "good" {
 		t.Fatalf("ratings %+v", judged)
 	}
+	for _, path := range []string{base, base + "&sort=newest", base + "&sort=oldest", "/api/v1/search?q=" + url.QueryEscape(strings.ToUpper("  "+q+"  ")) + "&plain=1", next + "0"} {
+		p := get(path)
+		if p.Total != 3 || len(p.Hidden) != 1 || p.Hidden[0].ID != bad || p.Hidden[0].Reason != "excluded-subject" {
+			t.Fatalf("hidden feedback: %+v", p)
+		}
+		for _, it := range p.Items {
+			if it.File.ID == bad {
+				t.Fatalf("poor match returned: %s", path)
+			}
+		}
+	}
+	if p := get(next + "0&after=" + bad); len(p.Items) != 2 || p.Items[0].File.ID != second.Items[0].File.ID {
+		t.Fatalf("skipped a photo after hidden anchor: %+v", p)
+	}
 	other := get("/api/v1/search?q=garden&plain=1")
+	found := false
 	for _, it := range other.Items {
 		if it.Rating != "" {
 			t.Fatal("feedback leaked to another search")
 		}
+		if it.File.ID == bad {
+			found = true
+		}
 	}
-	if p := get(next + "0"); p.Items[0].File.ID != bad {
-		t.Fatal("open page order changed after feedback")
+	if !found || len(other.Hidden) != 0 {
+		t.Fatal("different query lost the photo")
 	}
+
 	export := "/api/v1/search/feedback"
 	r, b := e.req(t, "GET", export, "admin", nil, nil)
 	if r.StatusCode != 200 || len(bytes.Split(bytes.TrimSpace(b), []byte("\n"))) != 2 || !bytes.Contains(b, []byte("caption")) {
 		t.Fatalf("export %s", b)
 	}
 	rate(bad, "", "")
+	if p := get(base); p.Total != 4 || len(p.Items) != 4 || len(p.Hidden) != 0 {
+		t.Fatalf("undo did not restore the result: %+v", p)
+	}
+	if p := get(next + "0"); p.Items[0].File.ID != bad {
+		t.Fatalf("undo did not restore the cached result: %+v", p)
+	}
 	if r, b := e.req(t, "GET", export, "admin", nil, nil); r.StatusCode != 200 || bytes.Contains(b, []byte("excluded-subject")) {
 		t.Fatalf("undo failed %s", b)
 	}
