@@ -377,7 +377,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-function route() {
+function route(restore) {
   if (!session.token) return;
   const hash = location.hash.replace(/^#\/?/, '') || 'overview';
   const [name, qs] = hash.split('?');
@@ -401,7 +401,7 @@ function route() {
   $('#search-input').value = name === 'search' ? (params.get('q') || '') : '';
   const main = $('#main');
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
-  fn(params, main).catch(e => {
+  fn(params, main, restore).catch(e => {
     if (e.status === 401) return;
     main.replaceChildren(pageHead(name[0].toUpperCase() + name.slice(1)), h('div', { class: 'error' }, friendly(e)));
   });
@@ -909,29 +909,45 @@ function placeholderURL(b64) {
 
 const TL_HEAD = 46; // height of a month's heading
 
-async function renderPhotos(params, main) {
+async function renderPhotos(params, root, restore) {
+  const main = h('section', null, h('p', { class: 'muted' }, 'Loading…'));
+  root.replaceChildren(main);
+  const collection = ['favorites', 'archive'].includes(params.get('collection')) ? params.get('collection') : 'timeline';
+  const query = collection === 'timeline' ? '' : '?collection=' + collection;
+  const target = params.get('album');
+  const names = { timeline: 'Timeline', favorites: 'Favorites', archive: 'Archive' };
+  const icons = { timeline: 'photos', favorites: 'star', archive: 'archive' };
+  const tabs = h('nav', { class: 'photo-tabs', 'aria-label': 'Photo collections' },
+    Object.entries(names).map(([key, name]) => {
+      const qs = new URLSearchParams();
+      if (key !== 'timeline') qs.set('collection', key);
+      if (target) qs.set('album', target);
+      return h('a', { href: '#/photos' + (qs.size ? '?' + qs : ''), 'aria-current': key === collection ? 'page' : null }, glyph(icons[key]), name);
+    }));
   let tl;
-  try { tl = await api('GET', '/timeline'); }
+  try { tl = await api('GET', '/timeline' + query); }
   catch (e) {
+    if (!main.isConnected) return;
     if (e.status === 404) return renderPhotoFolders(params, main);
     throw e;
   }
+  if (!main.isConnected) return;
   const months = (tl.months || []).map(m => ({ key: m.month, count: m.count, items: null, loading: null, shown: false }));
   if (!months.length) {
-    main.replaceChildren(pageHead('Photos'), pageEmpty('photos', 'No photos yet. Put pictures in My Files, or turn on backup in the HomeBackup app on your iPhone.'));
+    const empty = { timeline: 'No pictures in your timeline yet.', favorites: 'Star a photo or video to find it here.', archive: 'Archived pictures appear here and stay available in search and albums.' };
+    main.replaceChildren(pageHead('Photos'), tabs, pageEmpty(icons[collection], empty[collection]));
     return;
   }
   const years = months[months.length - 1].key.slice(0, 4) + (months[0].key.slice(0, 4) !== months[months.length - 1].key.slice(0, 4) ? ' – ' + months[0].key.slice(0, 4) : '');
   const holder = h('div');
   const list = h('div', { class: 'tl' });
-  const target = params.get('album');
-  const sel = selectionFor(list, holder, () => 'Photos', { target });
+  const sel = selectionFor(list, holder, () => names[collection], { target, collection });
   if (target) sel.toggle();
   const scrub = h('div', { class: 'tl-scrub', 'aria-hidden': 'true' });
   const bubble = h('div', { class: 'tl-bubble hidden' });
   main.replaceChildren(
     pageHead('Photos', h('span', { class: 'hint' }, tl.total.toLocaleString() + ' photos and videos · ' + years), h('button', { class: 'small', onclick: sel.toggle }, 'Select')),
-    holder, list, scrub, bubble);
+    tabs, holder, list, scrub, bubble);
 
   for (const m of months) {
     m.grid = h('div', { class: 'tl-grid' });
@@ -965,7 +981,7 @@ async function renderPhotos(params, main) {
 
   function load(m) {
     if (!m.loading) {
-      m.loading = api('GET', '/timeline/' + m.key).then(r => { m.items = r.items || []; return m.items; })
+      m.loading = api('GET', '/timeline/' + m.key + query).then(r => { m.items = r.items || []; return m.items; })
         .catch(e => { m.loading = null; throw e; });
     }
     return m.loading;
@@ -990,7 +1006,8 @@ async function renderPhotos(params, main) {
   function timelineSeq(m, i) {
     let mi = months.indexOf(m), idx = i;
     return {
-      get item() { const it = months[mi].items[idx]; return { id: it.id, video: it.video }; },
+      get item() { return months[mi].items[idx]; },
+      collection,
       async step(dir) {
         let nm = mi, ni = idx + dir;
         while (ni < 0 || ni >= months[nm].items.length) {
@@ -1104,6 +1121,18 @@ async function renderPhotos(params, main) {
   lastW = list.clientWidth;
   layout();
 
+  const refresh = () => {
+    const redraw = () => { if (main.isConnected) route({ scrollY: window.scrollY }); };
+    if (viewer) viewer.refreshPhotos = redraw;
+    else redraw();
+  };
+  window.addEventListener('hb-photo-state', refresh);
+  onLeave(() => window.removeEventListener('hb-photo-state', refresh));
+  if (Number.isFinite(restore?.scrollY)) {
+    window.scrollTo(0, restore.scrollY);
+    return;
+  }
+
   // #/photos?at=2024-05 opens at that month.
   const at = params.get('at');
   const start = at && months.find(m => m.key <= at);
@@ -1138,6 +1167,7 @@ function closeViewer(silent) {
     if (history.state && history.state.viewer) history.back();
     const base = v.seqs[0];
     if (base.reveal) base.reveal();
+    v.refreshPhotos?.();
   }
 }
 
@@ -1210,8 +1240,12 @@ function openViewer(seq, opts = {}) {
       d ? h('span', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) : null,
       s.position ? h('span', { class: 'pv-pos' }, s.position) : null);
     const buttons = [];
+    const stack = s.collection ? item.stack : info.stack;
+    if (info.taken) {
+      buttons.push(photoStateButton(f.id, 'favorite', !!info.favorite));
+    }
     if (v.seqs.length > 1) buttons.push(h('button', { class: 'pv-btn', onclick: () => { v.seqs.pop(); show(); } }, '← All photos'));
-    else if (info.stack && info.stack.count > 1) buttons.push(h('button', { class: 'pv-btn', title: 'Similar pictures taken moments apart', onclick: () => openStack(info.stack.id, f.id) }, '+' + (info.stack.count - 1) + ' similar'));
+    else if (stack && stack.count > 1) buttons.push(h('button', { class: 'pv-btn', title: 'Similar pictures taken moments apart', onclick: () => openStack(stack.id, f.id) }, '+' + (stack.count - 1) + ' similar'));
     if (info.live && mediaCookie) {
       buttons.push(h('button', { class: 'pv-btn', title: 'Play the Live Photo', onclick: () => {
         const vid = h('video', { autoplay: true, playsinline: true, class: 'pv-live', src: API + '/files/' + encodeURIComponent(info.live.id) + '/content?inline=1' });
@@ -1228,7 +1262,8 @@ function openViewer(seq, opts = {}) {
 
   async function openStack(id, fileId) {
     try {
-      const r = await api('GET', '/stacks/' + encodeURIComponent(id));
+      const filter = seq.collection === 'timeline' ? '?collection=timeline' : '';
+      const r = await api('GET', '/stacks/' + encodeURIComponent(id) + filter);
       const files = (r.items || []).map(m => m.file);
       if (files.length < 2) return;
       v.seqs.push(listSeq(files, Math.max(0, files.findIndex(x => x.id === fileId))));
@@ -1243,7 +1278,7 @@ function openViewer(seq, opts = {}) {
     else if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'i' && !e.metaKey && !e.ctrlKey) { infoPref.on = el.classList.toggle('with-info'); }
   };
-  v.onPop = () => { if (viewer === v) closeViewer(true); };
+  v.onPop = () => { if (viewer === v) { closeViewer(true); v.refreshPhotos?.(); } };
   document.addEventListener('keydown', v.onKey, true);
   window.addEventListener('popstate', v.onPop);
   // The browser's Back button closes the viewer instead of leaving the page.
@@ -1284,6 +1319,9 @@ function infoPanel(info) {
     if (history.state && history.state.viewer) history.replaceState(null, '');
     nav(name, params);
   };
+  const jump = d ? h('button', { class: 'small', onclick: () => go('photos', {
+    at: info.taken.slice(0, 7), ...(info.archived ? { collection: 'archive' } : {}),
+  }) }, info.archived ? 'Show in Archive' : 'Show in timeline') : null;
   return h('div', null,
     d ? h('div', { class: 'pv-when' },
       h('b', null, d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })),
@@ -1315,10 +1353,14 @@ function infoPanel(info) {
       info.copies > 1 ? [h('dt', null, 'Copies'), h('dd', null, info.copies + ' files have this content')] : null),
     h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
       h('button', { class: 'small', onclick: () => download(f) }, 'Download'),
+      info.taken ? photoStateButton(f.id, 'archived', !!info.archived, archived => {
+        info.archived = archived;
+        if (jump) jump.textContent = archived ? 'Show in Archive' : 'Show in timeline';
+      }) : null,
       h('button', { class: 'small', onclick: () => chooseAlbum([f.id]).catch(e => toast(friendly(e), 'err')) }, 'Add to album…'),
       h('button', { class: 'small', onclick: () => shareDialog([f], f.name) }, 'Share…'),
       h('button', { class: 'small', onclick: () => showVersions(f) }, 'Versions'),
-      d ? h('button', { class: 'small', onclick: () => go('photos', { at: info.taken.slice(0, 7) }) }, 'Show in timeline') : null));
+      jump));
 }
 
 // ---------- search ----------
@@ -1766,10 +1808,39 @@ async function renderAlbums(params, main) {
   append(first);
 }
 
+async function setPhotoState(ids, field, value) {
+  await api('PATCH', '/photo-state', { ids, [field]: value });
+  window.dispatchEvent(new Event('hb-photo-state'));
+}
+
+function photoStateButton(id, field, on, changed) {
+  const favorite = field === 'favorite';
+  const button = h('button', { type: 'button', class: favorite ? 'pv-btn star-button' : 'small', onclick: async () => {
+    button.disabled = true;
+    try {
+      await setPhotoState([id], field, !on);
+      on = !on;
+      changed?.(on);
+      paint();
+      toast(favorite ? (on ? 'Added to Favorites' : 'Removed from Favorites') : (on ? 'Moved to Archive' : 'Restored to timeline'));
+    } catch (e) { toast(friendly(e), 'err'); }
+    finally { button.disabled = false; }
+  } });
+  function paint() {
+    const label = favorite ? (on ? 'Remove from Favorites' : 'Add to Favorites') : (on ? 'Restore to timeline' : 'Move to Archive');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    if (favorite) button.setAttribute('aria-pressed', String(on));
+    button.replaceChildren(glyph(favorite ? 'star' : 'archive'), favorite ? null : ' ' + label);
+  }
+  paint();
+  return button;
+}
+
 // ---------- selecting and sharing ----------
 // Turns the tiles inside container into things to pick: while selecting, a
 // click picks a tile instead of opening it. The bar goes at the top of host.
-function selectionFor(container, host, suggestTitle, { target, remove } = {}) {
+function selectionFor(container, host, suggestTitle, { target, remove, collection } = {}) {
   const picked = new Map();
   let on = false;
   const count = h('b');
@@ -1786,14 +1857,26 @@ function selectionFor(container, host, suggestTitle, { target, remove } = {}) {
     } catch (e) { toast(friendly(e), 'err'); }
   } }, target ? 'Add to this album' : 'Add to album…');
   const drop = remove ? h('button', { class: 'small', onclick: () => remove([...picked.keys()]).catch(e => toast(friendly(e), 'err')) }, 'Remove from album') : null;
+  const organize = (field, value, label) => h('button', { class: 'small', onclick: async e => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    try { await setPhotoState([...picked.keys()], field, value); }
+    catch (err) { toast(friendly(err), 'err'); }
+    finally { button.disabled = !picked.size; }
+  } }, label);
+  const edits = collection && !target ? [
+    organize('favorite', collection !== 'favorites', collection === 'favorites' ? 'Remove from Favorites' : 'Add to Favorites'),
+    organize('archived', collection !== 'archive', collection === 'archive' ? 'Restore to timeline' : 'Move to Archive'),
+  ] : [];
   const bar = h('div', { class: 'selectbar hidden' }, count, h('span', { class: 'hint' }, 'Click pictures to pick them.'), h('span', { class: 'grow' }),
-    add, drop, share, h('button', { class: 'small', onclick: () => { picked.clear(); paint(); } }, 'Clear'), h('button', { class: 'small', onclick: () => set(false) }, 'Done'));
+    edits, add, drop, share, h('button', { class: 'small', onclick: () => { picked.clear(); paint(); } }, 'Clear'), h('button', { class: 'small', onclick: () => set(false) }, 'Done'));
   host.prepend(bar);
   function paint() {
     count.textContent = picked.size + ' selected';
     share.disabled = picked.size === 0;
     add.disabled = !picked.size || [...picked.values()].some(f => f.name && !f.media);
     if (drop) drop.disabled = !picked.size;
+    edits.forEach(button => { button.disabled = !picked.size; });
     container.querySelectorAll('.tile').forEach(t => t.classList.toggle('selected', !!t._file && picked.has(t._file.id)));
   }
   function set(v) {
@@ -2041,6 +2124,7 @@ function baseTile(it) {
     img.classList.add('in');
     lazyThumb(img, it.id, 'small');
   }
+  if (it.favorite) t.append(h('span', { class: 'tl-star', title: 'Favorite', 'aria-label': 'Favorite' }, glyph('star')));
   if (it.video) t.append(h('span', { class: 'tl-kind' }, '▶ ' + (it.dur ? fmtDuration(it.dur) : '')));
   const d = wallDate(it.t);
   if (d) t.title = d.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });

@@ -5,7 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +24,8 @@ const wallTime = "2006-01-02T15:04:05"
 // TimelineItemJSON is one tile of the timeline. It is kept small: a month
 // can hold thousands. GET /files/{id}/info has the rest.
 type TimelineItemJSON struct {
-	ID string `json:"id"`
+	ID       string `json:"id"`
+	Favorite bool   `json:"favorite,omitempty"`
 	// Taken is the capture time as the wall clock where it was taken.
 	Taken string `json:"t"`
 	Video bool   `json:"video,omitempty"`
@@ -38,6 +41,7 @@ type TimelineItemJSON struct {
 
 func (s *Server) timelineRoutes(mux *http.ServeMux) {
 	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
+	h("PATCH /api/v1/photo-state", s.setPhotoState)
 	h("GET /api/v1/timeline", s.timeline)
 	h("GET /api/v1/timeline/{month}", s.timelineMonth)
 	h("GET /api/v1/files/{id}/info", s.fileInfo)
@@ -66,35 +70,106 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Librar
 	return lib, true
 }
 
-// timeline serves GET /timeline: the months that have pictures, newest
-// first, with how many tiles each has. A client lays the whole timeline out
-// from this and fetches a month when it scrolls into view.
-func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+func (s *Server) photoTimeline(w http.ResponseWriter, r *http.Request) (*search.PhotoCollections, *search.Timeline) {
 	lib, ok := s.library(w, r)
 	if !ok {
-		return
+		return nil, nil
 	}
-	months := make([]map[string]any, 0, len(lib.Months))
-	for _, m := range lib.Months {
-		months = append(months, map[string]any{"month": m.Key, "count": m.Count})
+	views, err := s.photoSearch().Service.Collections(r.Context(), lib)
+	if err != nil {
+		s.internalError(w, err)
+		return nil, nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": lib.Tiles(), "pictures": len(lib.Items), "months": months})
+	switch r.URL.Query().Get("collection") {
+	case "", "timeline":
+		return views, views.Timeline
+	case "favorites":
+		return views, &views.Favorites
+	case "archive":
+		return views, &views.Archive
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "choose timeline, favorites, or archive")
+		return nil, nil
+	}
 }
 
-// timelineMonth serves GET /timeline/{month}: the tiles of one month
-// ("2024-05"), newest first.
+// The same month summaries and lazy monthly pages serve all three collections.
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	_, t := s.photoTimeline(w, r)
+	if t == nil {
+		return
+	}
+	months := t.Months
+	if months == nil {
+		months = []search.Month{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": t.Tiles(), "pictures": t.Pictures, "months": months})
+}
+
 func (s *Server) timelineMonth(w http.ResponseWriter, r *http.Request) {
-	lib, ok := s.library(w, r)
-	if !ok {
+	views, t := s.photoTimeline(w, r)
+	if t == nil {
 		return
 	}
 	month := r.PathValue("month")
-	tiles := lib.Month(month)
+	tiles := t.Month(month)
 	items := make([]TimelineItemJSON, 0, len(tiles))
 	for _, it := range tiles {
-		items = append(items, timelineItem(it))
+		j := timelineItem(it)
+		j.Stack = nil
+		if t == views.Timeline {
+			j.Stack = stackJSON(views.TimelineStack(it))
+			if j.Stack != nil {
+				j.Stack.Cover = false
+			}
+		}
+		j.Favorite = views.Favorite(it)
+		items = append(items, j)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"month": month, "items": items})
+}
+
+func (s *Server) setPhotoState(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs      []string `json:"ids"`
+		Favorite *bool    `json:"favorite"`
+		Archived *bool    `json:"archived"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || len(req.IDs) == 0 || len(req.IDs) > 2000 || (req.Favorite == nil && req.Archived == nil) {
+		writeError(w, http.StatusBadRequest, "bad_request", "choose 1 to 2000 pictures and set favorite or archived")
+		return
+	}
+	lib, ok := s.library(w, r)
+	if !ok {
+		return
+	}
+	hashes := make([]string, 0, len(req.IDs))
+	seen := map[string]bool{}
+	add := func(sha string) {
+		if !seen[sha] {
+			seen[sha] = true
+			hashes = append(hashes, sha)
+		}
+	}
+	for _, raw := range req.IDs {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		it := lib.ByFile(catalog.File{ID: id})
+		if err != nil || it == nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "choose photos or videos still in the library")
+			return
+		}
+		add(it.File.SHA256)
+		if it.Live != nil {
+			add(it.Live.SHA256)
+		}
+	}
+	if err := s.Engine.Catalog.SetPhotoState(r.Context(), hashes, catalog.PhotoState{Favorite: req.Favorite, Archived: req.Archived}); err != nil {
+		s.internalError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // FileInfoJSON is everything known about one file, for the viewer.
@@ -140,6 +215,7 @@ type FileInfoJSON struct {
 	Albums   []string `json:"albums,omitempty"`
 	People   []string `json:"people,omitempty"`
 	Favorite bool     `json:"favorite,omitempty"`
+	Archived bool     `json:"archived,omitempty"`
 	From     string   `json:"from,omitempty"`
 	// Faces are the faces found in the picture, from left to right, with
 	// whose they are where that is known.
@@ -179,13 +255,19 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 	} else if lib != nil {
 		if it := lib.ByFile(f); it != nil {
 			out.Taken, out.DateFrom, out.Copies, out.Stack, m = it.Taken.Format(wallTime), it.DateFrom, it.Copies, stackJSON(it.Stack), it.Meta
+			views, err := photos.Service.Collections(r.Context(), lib)
+			if err != nil {
+				s.internalError(w, err)
+				return
+			}
+			out.Favorite, out.Archived = views.Favorite(it), views.Archived(it)
 			out.Place = placeJSON(it.Place)
 			out.PlaceFrom, out.PlaceWhy, out.PlaceSure = it.PlaceFrom, it.PlaceWhy, it.PlaceSure
 			if it.PlaceIdea != nil {
 				out.PlaceIdea = &PlaceIdeaJSON{Label: it.PlaceIdea.Label, Why: it.PlaceIdea.Why}
 			}
 			if o := it.Origin; o != nil {
-				out.Note, out.Albums, out.People, out.Favorite, out.From = o.Description, o.Albums, o.People, o.Favorite, o.From
+				out.Note, out.Albums, out.People, out.From = o.Description, o.Albums, o.People, o.From
 			}
 			if it.Live != nil {
 				j := fileJSON(*it.Live)
