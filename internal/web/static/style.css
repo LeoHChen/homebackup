@@ -304,7 +304,7 @@ body.viewing { overflow: hidden; }
 .pv-title span { color: var(--muted); }
 .pv-btn { background: var(--subtle); color: var(--text); border: none; border-radius: 999px; padding: 7px 14px; font-size: 13.5px; white-space: nowrap; }
 .pv-btn:hover { background: var(--accent-soft); color: var(--accent); }
-.pv-top .row { gap: 8px; }
+.pv-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; max-width: 100%; }
 .pv-body { flex: 1; min-height: 0; display: flex; }
 .pv-main { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; justify-content: center; }
 .pv-stage { position: absolute; inset: 0 0 12px 0; display: grid; place-items: center; }
@@ -325,8 +325,8 @@ body.viewing { overflow: hidden; }
   .pv-info { width: auto; max-height: 45vh; border-left: none; border-top: 1px solid var(--line); }
   .pv-nav { display: none; }
   .pv-title { font-size: 13px; gap: 6px; }
-  .pv-top { gap: 6px; padding: 8px; }
-  .pv-top .row { flex-wrap: nowrap; gap: 6px; }
+  .pv-top { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .pv-actions, .pv-actions .row { gap: 6px; }
   .pv-btn { padding: 6px 10px; font-size: 12.5px; }
   .pv-dl { display: none; }
 }
