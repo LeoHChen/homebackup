@@ -74,8 +74,9 @@ type Service struct {
 	// the files themselves. Optional.
 	Engine *engine.Engine
 
-	library libraryCache
-	places  placeCache
+	library     libraryCache
+	collections collectionCache
+	places      placeCache
 }
 
 // Ranking. The cosine between the query and a description decides the

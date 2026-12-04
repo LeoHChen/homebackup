@@ -52,6 +52,8 @@ type Item struct {
 	// Origin is what the place the file came from knew about it (a
 	// description, albums, people), or nil.
 	Origin *catalog.Origin
+	// ImportedFavorite includes Takeout metadata on either half of a Live Photo.
+	ImportedFavorite bool
 	// Place is where it was taken: a known town, or at least a country.
 	// PlaceFrom says how that is known (PlaceFromFile and so on; "" when
 	// it is not known), PlaceWhy what the model recognised, and PlaceSure
@@ -74,17 +76,17 @@ type Item struct {
 // Month is one month of the timeline.
 type Month struct {
 	// Key is "2024-05".
-	Key string
+	Key string `json:"month"`
 	// Count is how many tiles the month has.
-	Count int
+	Count int `json:"count"`
 }
 
 // Library is the list of all pictures.
 type Library struct {
 	// Items holds every picture, newest first.
 	Items []*Item
-	// Months lists the months that have tiles, newest first.
-	Months []Month
+	// Timeline contains the unfiltered stack covers in month order.
+	Timeline
 	// TakeoutAlbums groups live pictures by their imported album name, newest first.
 	TakeoutAlbums map[string][]*Item
 	// Countries, Regions, and Towns are where the pictures were taken, each
@@ -95,11 +97,29 @@ type Library struct {
 	located []geoPoint // the pictures that record where they were taken, newest first
 	bySHA   map[string]*Item
 	byID    map[int64]*Item
-	byMonth map[string][]*Item
+}
+
+// Timeline indexes one collection by month in display order.
+type Timeline struct {
+	Months   []Month
+	byMonth  map[string][]*Item
+	Pictures int // includes members behind stack covers
+}
+
+func (t *Timeline) add(it *Item) {
+	key := it.Taken.Format("2006-01")
+	if t.byMonth == nil {
+		t.byMonth = make(map[string][]*Item)
+	}
+	if len(t.byMonth[key]) == 0 {
+		t.Months = append(t.Months, Month{Key: key})
+	}
+	t.byMonth[key] = append(t.byMonth[key], it)
+	t.Months[len(t.Months)-1].Count++
 }
 
 // Month returns the tiles of one month, newest first.
-func (l *Library) Month(key string) []*Item { return l.byMonth[key] }
+func (t *Timeline) Month(key string) []*Item { return t.byMonth[key] }
 
 // BySHA returns the item with the given content.
 func (l *Library) BySHA(sha string) *Item { return l.bySHA[sha] }
@@ -114,7 +134,7 @@ func (l *Library) ByFile(f catalog.File) *Item {
 }
 
 // Tiles is how many tiles the timeline has.
-func (l *Library) Tiles() int {
+func (l *Timeline) Tiles() int {
 	n := 0
 	for _, m := range l.Months {
 		n += m.Count
@@ -205,7 +225,7 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 		return slot{f.Source, path.Dir(f.Path), strings.ToLower(stemOf(f.Name()))}
 	}
 	var media []catalog.File
-	photos := map[slot]bool{}
+	photos := map[slot]string{}
 	for _, f := range files {
 		kind := thumbs.Kind(f.Name())
 		if kind == "" || f.SHA256 == "" || skipPath(f.Path) {
@@ -213,13 +233,13 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 		}
 		media = append(media, f)
 		if kind == "photo" {
-			photos[slotOf(f)] = true
+			photos[slotOf(f)] = f.SHA256
 		}
 	}
-	lib := &Library{bySHA: map[string]*Item{}, byID: map[int64]*Item{}, byMonth: map[string][]*Item{}}
+	lib := &Library{bySHA: map[string]*Item{}, byID: map[int64]*Item{}}
 	live := map[slot]catalog.File{}
 	for _, f := range media {
-		if thumbs.Kind(f.Name()) == "video" && photos[slotOf(f)] {
+		if thumbs.Kind(f.Name()) == "video" && photos[slotOf(f)] != "" {
 			live[slotOf(f)] = f // shown with its photo
 		}
 	}
@@ -280,6 +300,13 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			}
 		}
 	}
+	// A second backed-up copy can have its own file ID for the same motion
+	// half. Opening or organizing that file acts on the paired picture too.
+	for key, video := range live {
+		if lib.byID[video.ID] == nil {
+			lib.byID[video.ID] = lib.bySHA[photos[key]]
+		}
+	}
 	borrowDates(lib.Items)
 	for _, it := range lib.Items {
 		if !it.Taken.IsZero() {
@@ -318,6 +345,7 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			if origin == nil {
 				return
 			}
+			it.ImportedFavorite = it.ImportedFavorite || origin.Favorite
 			for _, title := range origin.Albums {
 				members := lib.TakeoutAlbums[title]
 				if len(members) == 0 || members[len(members)-1] != it {
@@ -340,13 +368,9 @@ func buildLibrary(files []catalog.File, types map[string]string, snap *snapshot,
 			ref.Count = members[ref.ID]
 			it.Stack, it.Tile = &ref, tileOf[ref.ID] == it
 		}
+		lib.Pictures++
 		if it.Tile {
-			key := it.Taken.Format("2006-01")
-			if len(lib.byMonth[key]) == 0 {
-				lib.Months = append(lib.Months, Month{Key: key})
-			}
-			lib.byMonth[key] = append(lib.byMonth[key], it)
-			lib.Months[len(lib.Months)-1].Count++
+			lib.Timeline.add(it)
 		}
 	}
 	// Pictures that do not say where they were taken: from those taken

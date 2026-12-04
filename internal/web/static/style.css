@@ -537,3 +537,11 @@ button.heat-cell:hover, button.heat-cell:focus-visible { outline: 2px solid var(
 .album-field { display: grid; gap: 4px; color: var(--text); }
 .rule-fields { display: grid; gap: 10px; }
 .rule-note { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: 13px; margin-bottom: 16px; }
+
+.photo-tabs { display: inline-flex; max-width: 100%; margin: 0 0 18px; padding: 3px; gap: 2px; background: var(--subtle); border: 1px solid var(--line); border-radius: 12px; }
+.photo-tabs a { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); font-size: 13px; }
+.photo-tabs a[aria-current="page"] { color: var(--accent); border-color: var(--line); background: var(--card); box-shadow: var(--shadow); font-weight: 650; }
+.photo-tabs a:hover { color: var(--text); }
+.star-button[aria-pressed="true"] { color: var(--warn); background: var(--warn-bg); --star-fill: currentColor; }
+.tl-star { position: absolute; bottom: 6px; right: 6px; display: grid; place-items: center; padding: 4px; border-radius: 50%; color: #ffe4a2; background: #171a16bd; --star-fill: currentColor; }
+@media (max-width: 420px) { .photo-tabs a { padding: 7px 8px; } }

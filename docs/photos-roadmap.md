@@ -1,8 +1,8 @@
 # Photos roadmap: a personal Google Photos on the home server
 
 Status: M0, M1, M3, and M4 are built. M2 still needs a real iPhone run
-and Google Takeout import. Manual, automatic, and imported albums in M5 and the first
-part of M7 are built (2026-12-02). The remaining milestones are ordered by
+and Google Takeout import. M5 includes manual, automatic, and imported albums,
+Favorites, and Archive. The first part of M7 is built. The remaining milestones are ordered by
 what unlocks the most; none has a date.
 
 ## Goal
@@ -192,8 +192,10 @@ keeping names when the index is rebuilt from nothing.
   pictures, delete an album, and browse albums imported from Google Takeout.
 - **Automatic albums (built)** update as pictures match a person name, place,
   tag, or inclusive date range. Rules are editable and stored in the catalog.
-- **Favorites, archive** (hidden from the timeline, still searchable), and
-  a **hidden** collection behind a second confirmation.
+- **Favorites and Archive (built)** support individual and bulk edits. Favorites
+  include imported Takeout stars. Archived pictures leave the timeline and
+  remain in albums and search.
+- A **hidden** collection behind a second confirmation.
 - **Fix-ups:** edit caption, date, and place; re-describe one photo.
 - **Share links** (built): a view-only album behind a short link, limited
   by end date, PIN, or invited e-mail addresses.

@@ -343,7 +343,8 @@ paths:
                   albums: { type: array, items: { type: string }, description: "The albums it was in there" }
                   people: { type: array, items: { type: string }, description: "The people named in it there" }
                   faces: { type: array, items: { $ref: "#/components/schemas/Face" }, description: "The faces found in the picture, from left to right, with whose they are where that is known" }
-                  favorite: { type: boolean }
+                  favorite: { type: boolean, description: "Effective star, including imported favorites and local edits" }
+                  archived: { type: boolean, description: "Removed from the main timeline" }
                   from: { type: string, example: google-photos, description: "Where note, albums, and people come from" }
                   labels: { $ref: "#/components/schemas/Labels" }
                   live: { $ref: "#/components/schemas/File" }
@@ -361,14 +362,41 @@ paths:
       responses:
         "204": { description: Cookie set }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /photo-state:
+    patch:
+      summary: Star, unstar, archive or restore selected photos and videos
+      description: Applies the supplied fields to the entire selection together. Local choices follow content across file moves and copies. A Live Photo is edited as one picture.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ids]
+              anyOf:
+                - required: [favorite]
+                - required: [archived]
+              properties:
+                ids: { type: array, minItems: 1, maxItems: 2000, items: { type: string }, description: Library file IDs }
+                favorite: { type: boolean }
+                archived: { type: boolean }
+      responses:
+        "204": { description: Selection updated }
+        "400": { description: Invalid selection or state }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: Photo index disabled }
+        "503": { $ref: "#/components/responses/Busy" }
   /timeline:
     get:
+      parameters:
+        - $ref: "#/components/parameters/PhotoCollection"
       summary: The months that have photos and videos
       description: |
-        Every photo and video on the server as one list, newest first, by
-        month. Each picture counts once however many copies there are; the
+        Photos and videos in the selected collection, newest first, by month.
+        Archived pictures stay available in search, albums and Favorites. Each picture counts once however many copies there are; the
         video half of a Live Photo goes with its photo; of a stack of similar
-        pictures only the cover counts. Returns 404 with code not_enabled
+        pictures only the visible cover counts on the timeline. Favorites and Archive show each matching picture. Returns 404 with code not_enabled
         without a photo index ("search" in the configuration); no model
         server is needed.
       responses:
@@ -393,6 +421,7 @@ paths:
     get:
       summary: The tiles of one month, newest first
       parameters:
+        - $ref: "#/components/parameters/PhotoCollection"
         - { name: month, in: path, required: true, schema: { type: string, example: "2024-05" } }
       responses:
         "200":
@@ -1073,6 +1102,7 @@ paths:
         them with a stack field; this returns all, in the order they were
         taken. Stack IDs change as pictures arrive: 404 means reload.
       parameters:
+        - { name: collection, in: query, schema: { type: string, enum: [timeline] }, description: Limit the stack to unarchived members }
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
@@ -1312,6 +1342,10 @@ components:
       type: http
       scheme: bearer
   parameters:
+    PhotoCollection:
+      name: collection
+      in: query
+      schema: { type: string, enum: [timeline, favorites, archive], default: timeline }
     FileId:
       name: id
       in: path
@@ -1351,6 +1385,7 @@ components:
         id: { type: string, description: "File ID" }
         t: { $ref: "#/components/schemas/WallTime" }
         video: { type: boolean }
+        favorite: { type: boolean, description: "Starred in the selected timeline collection" }
         dur: { type: number, description: "Length of a video in seconds" }
         live: { type: boolean, description: "A Live Photo" }
         stack: { $ref: "#/components/schemas/Stack" }

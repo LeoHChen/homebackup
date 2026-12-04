@@ -369,13 +369,32 @@ func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parents := s.parents(r)
-	lib, _ := photos.Service.Library(r.Context())
+	lib, err := photos.Service.Library(r.Context())
+	var views *search.PhotoCollections
+	if r.URL.Query().Get("collection") == "timeline" {
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		views, err = photos.Service.Collections(r.Context(), lib)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+	}
 	items := make([]SearchItemJSON, 0, len(hits))
 	for _, h := range hits {
 		if f, n := shown(lib, files[h.SHA256], ""); f != nil {
 			it := searchItem(h, *f, n)
 			it.File = parents.fill(it.File)
 			it.Stack = stackJSON(h.Stack) // here the cover flag matters
+			if views != nil {
+				member := lib.ByFile(*f)
+				if member == nil || views.Archived(member) {
+					continue
+				}
+				it.Stack = stackJSON(views.TimelineStack(member))
+			}
 			items = append(items, it)
 		}
 	}
