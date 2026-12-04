@@ -51,6 +51,8 @@ type Result struct {
 type Options struct {
 	// Limit is the most hits to return; 0 for all.
 	Limit int
+	// KeepStackMembers lets the API pick a visible representative after source filtering.
+	KeepStackMembers bool
 	// Sort is "newest", "oldest", or "relevance" to set the order whatever
 	// the request says, or "" to follow the request.
 	Sort string
@@ -284,7 +286,12 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 		return Result{}, err
 	}
 	res := Result{Mode: "keyword"}
-	plan, err := s.plan(ctx, q, snap, lib, opt, &res)
+	positive, exclude := splitSubjects(q)
+	var plan Plan
+	if positive != "" {
+		plan, err = s.plan(ctx, positive, snap, lib, opt, &res)
+	}
+	plan.Excluded = exclude
 	if err != nil {
 		return Result{}, err
 	}
@@ -297,9 +304,10 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 	// People the request names: the search is limited to pictures they
 	// are in, and their names are not looked for in the descriptions.
 	var inAll map[string]bool
-	if people, err := s.Index.People(ctx); err != nil {
+	people, err := s.Index.People(ctx)
+	if err != nil {
 		return Result{}, err
-	} else if who, words := people.namedIn(q); len(who) > 0 {
+	} else if who, words := people.namedIn(positive); len(who) > 0 {
 		for i, ps := range who {
 			plan.People = append(plan.People, ps.Name)
 			with := map[string]bool{}
@@ -411,6 +419,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 	docs := snap.docs
 	for i := range docs {
 		d := &docs[i]
+		if len(exclude) > 0 && excludesSubject(exclude, d, people) {
+			continue
+		}
 		if len(plan.Queries) == 0 {
 			if pass(d) {
 				all = append(all, scored{hitOf(d, 0), true})
@@ -493,7 +504,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 		}
 		return a.SHA256 < b.SHA256
 	})
-	hits = oncePerStack(hits)
+	if !opt.KeepStackMembers {
+		hits = oncePerStack(hits)
+	}
 	res.Total = len(hits)
 	if opt.Limit > 0 && len(hits) > opt.Limit {
 		hits = hits[:opt.Limit]

@@ -23,6 +23,8 @@ type Plan struct {
 	// A picture matches when it is close to any of them. Empty means
 	// anything: the request was only about time, kind, or camera.
 	Queries []string
+	// Excluded lists explicit visual subjects to leave out.
+	Excluded []string
 	// From and To bound when the pictures were taken: From <= t < To. Zero
 	// means open.
 	From, To time.Time
@@ -57,7 +59,7 @@ type Plan struct {
 // Filtered reports whether the plan limits the pictures by anything other
 // than what they show.
 func (p Plan) Filtered() bool {
-	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != "" || p.Area != nil || len(p.People) > 0
+	return !p.From.IsZero() || !p.To.IsZero() || len(p.Months) > 0 || p.Media != "" || p.Camera != "" || p.Area != nil || len(p.People) > 0 || len(p.Excluded) > 0
 }
 
 // When describes the plan's time limits for display, or "".

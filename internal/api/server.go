@@ -173,6 +173,7 @@ type Server struct {
 	// UI serves the web dashboard for every GET outside /api. Optional.
 	UI http.Handler
 
+	pages   searchPages
 	devices deviceSet
 	held    heldFiles
 	faces   faceCrops

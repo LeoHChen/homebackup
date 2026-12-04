@@ -46,7 +46,9 @@ type SearchItemJSON struct {
 	Text    string   `json:"text,omitempty"`
 	Score   float64  `json:"score"`
 	// Copies is how many files have this same content (1 when unique).
-	Copies int `json:"copies"`
+	Copies int    `json:"copies"`
+	Rating string `json:"rating,omitempty"`
+	Reason string `json:"reason,omitempty"`
 	// Stack is set when this picture stands for several similar ones taken
 	// moments apart; GET /stacks/{id} lists them.
 	Stack *StackJSON `json:"stack,omitempty"`
@@ -61,7 +63,8 @@ type SearchItemJSON struct {
 type UnderstoodJSON struct {
 	// Queries describe what the pictures show; empty when the request was
 	// only about time, kind, or camera.
-	Queries []string `json:"queries"`
+	Queries  []string `json:"queries"`
+	Excluded []string `json:"excluded,omitempty"`
 	// When says which dates were asked for, in words.
 	When string `json:"when,omitempty"`
 	// From and To are those dates (To is the day after the last).
@@ -84,7 +87,7 @@ type UnderstoodJSON struct {
 }
 
 func understood(p search.Plan, mode string) UnderstoodJSON {
-	u := UnderstoodJSON{Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, People: p.People, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
+	u := UnderstoodJSON{Excluded: p.Excluded, Queries: p.Queries, When: p.When(), Media: p.Media, Camera: p.Camera, People: p.People, Sort: p.Sort, Smart: p.Smart, Ask: p.Ask, Options: p.Options}
 	if u.Queries == nil {
 		u.Queries = []string{}
 	}
@@ -148,6 +151,8 @@ type LabelsJSON struct {
 func (s *Server) searchRoutes(mux *http.ServeMux) {
 	h := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, s.auth(s.withPhotoIndex(fn))) }
 	h("GET /api/v1/search", s.search)
+	h("PUT /api/v1/search/feedback/{id}", s.rateSearch)
+	h("GET /api/v1/search/feedback", s.exportSearchFeedback)
 	h("GET /api/v1/search/status", s.searchStatus)
 	h("GET /api/v1/search/explore", s.searchExplore)
 	h("GET /api/v1/stacks/{id}", s.stackMembers)
@@ -214,7 +219,25 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		s.browseTag(w, r, limit)
 		return
 	}
-	opt := search.Options{Limit: limit * 2, Plain: q.Get("plain") != ""} // more than limit: some hits are files deleted since
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, 400, "bad_request", "offset must not be negative")
+			return
+		}
+		offset = n
+	}
+	if id := q.Get("page"); id != "" {
+		all, ok := s.pages.get(id)
+		if !ok {
+			writeError(w, 410, "expired", "these results expired; repeat the search")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": s.searchPage(r, all, offset, limit), "total": len(all), "offset": offset, "page": id})
+		return
+	}
+	opt := search.Options{KeepStackMembers: true, Plain: q.Get("plain") != ""}
 	switch v := q.Get("sort"); v {
 	case "", "relevance", "newest", "oldest":
 		opt.Sort = v
@@ -234,32 +257,80 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
-	shas := make([]string, len(res.Hits))
-	for i, h := range res.Hits {
-		shas[i] = h.SHA256
-	}
-	files, err := s.Engine.Catalog.LiveFilesBySHA256(r.Context(), shas)
+	lib, err := photos.Service.Library(r.Context())
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
 	src := q.Get("source")
-	parents := s.parents(r)
-	lib, _ := photos.Service.Library(r.Context())
-	items := make([]SearchItemJSON, 0, min(limit, len(res.Hits)))
-	for _, h := range res.Hits {
-		if len(items) == limit {
-			break
+	var copies map[string][]catalog.File
+	if src != "" || lib == nil {
+		shas := make([]string, len(res.Hits))
+		for i, h := range res.Hits {
+			shas[i] = h.SHA256
 		}
-		f, copies := shown(lib, files[h.SHA256], src)
-		if f == nil || s.livePhotoHalf(r, *f) {
+		copies, err = s.Engine.Catalog.LiveFilesBySHA256(r.Context(), shas)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+	}
+	ratings, err := s.Engine.Catalog.SearchFeedback(r.Context(), q.Get("q"))
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	bySHA := make(map[string]catalog.SearchFeedback, len(ratings))
+	for _, v := range ratings {
+		bySHA[v.SHA256] = v
+	}
+	relevance := res.Plan.Sort == "" && (res.Mode != "browse" || opt.Sort == "relevance")
+	if relevance && len(ratings) > 0 {
+		priority := func(sha string) int {
+			switch bySHA[sha].Rating {
+			case "good":
+				return 1
+			case "bad":
+				return -1
+			}
+			return 0
+		}
+		sort.SliceStable(res.Hits, func(i, j int) bool { return priority(res.Hits[i].SHA256) > priority(res.Hits[j].SHA256) })
+	}
+	all := make([]SearchItemJSON, 0, len(res.Hits))
+	stacks := map[string]bool{}
+	for _, h := range res.Hits {
+		if h.Stack != nil && stacks[h.Stack.ID] {
 			continue
 		}
-		it := searchItem(h, *f, copies)
-		it.File = parents.fill(it.File)
-		items = append(items, it)
+		var f *catalog.File
+		var count int
+		if copies == nil {
+			if it := lib.BySHA(h.SHA256); it != nil {
+				f, count = &it.File, it.Copies
+			}
+		} else {
+			f, count = shown(lib, copies[h.SHA256], src)
+			if f != nil && s.livePhotoHalf(r, *f) {
+				continue
+			}
+		}
+		if f == nil {
+			continue
+		}
+		if h.Stack != nil {
+			stacks[h.Stack.ID] = true
+		}
+		it := searchItem(h, *f, count)
+		review := bySHA[h.SHA256]
+		it.Rating, it.Reason = review.Rating, review.Reason
+		all = append(all, it)
 	}
-	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "total": max(res.Total, len(items)), "understood": understood(res.Plan, res.Mode)}
+	items := s.searchPage(r, all, offset, limit)
+	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "offset": offset, "total": len(all), "understood": understood(res.Plan, res.Mode)}
+	if offset < len(all) && len(items) < len(all)-offset {
+		out["page"] = s.pages.keep(all)
+	}
 	if res.Translated != "" {
 		out["translated"] = res.Translated
 	}
