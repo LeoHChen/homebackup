@@ -254,8 +254,9 @@ The dashboard shows:
   Add an explicit exclusion such as “umbrellas without people” to filter visual
   subjects using captions, tags and available face detections. **Show more**
   continues the same ranked list. Rate results **Good match** or **Poor match**.
-  On the next best-match search for those words, good matches move up and poor
-  matches move down. Click a selected rating again to undo it. **Export feedback**
+  **Poor match** immediately hides the photo for those search words in every sort order.
+  Open **Hidden for this search** to undo a vote or add a reason. Good matches
+  move up the next time you search those words by relevance. **Export feedback**
   downloads your private judgments for local evaluation.
 - **One tile per moment:** several similar shots taken within a minute
   show as one picture with a **+2**; click it to see the others. In folders

@@ -196,12 +196,12 @@ function fileIcon(f) {
 
 // ---------- UI plumbing ----------
 let toastTimer;
-function toast(msg, kind) {
+function toast(msg, kind, action) {
   const t = $('#toast');
-  t.textContent = msg;
+  t.replaceChildren(msg, action);
   t.className = 'toast' + (kind ? ' ' + kind : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), kind === 'err' ? 6000 : 3500);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), action ? 10000 : kind === 'err' ? 6000 : 3500);
 }
 function setOffline(off) { $('#offline').classList.toggle('hidden', !off); }
 
@@ -737,7 +737,7 @@ function preview(f, ctx = {}) {
   if (f.media) {
     const list = (ctx.siblings || []).filter(x => x.media && !x.isDir);
     const i = list.findIndex(x => x.id === f.id);
-    openViewer(i >= 0 ? listSeq(list, i) : listSeq([f], 0));
+    openViewer(i >= 0 ? listSeq(list, i) : listSeq([f], 0), { searchQuery: ctx.searchQuery });
     return;
   }
   const info = h('dl', { class: 'kv' },
@@ -1241,7 +1241,7 @@ function openViewer(seq, opts = {}) {
       s.position ? h('span', { class: 'pv-pos' }, s.position) : null);
     const buttons = [];
     const details = infoPanel(info);
-    const stack = s.collection ? item.stack : info.stack;
+    const stack = opts.searchQuery ? item.file?.stack : s.collection ? item.stack : info.stack;
     if (info.taken) {
       buttons.push(photoStateButtons(f.id, 'favorite', !!info.favorite).toolbar, details.archiveButton);
     }
@@ -1263,7 +1263,7 @@ function openViewer(seq, opts = {}) {
 
   async function openStack(id, fileId) {
     try {
-      const filter = seq.collection === 'timeline' ? '?collection=timeline' : '';
+      const filter = opts.searchQuery ? '?q=' + encodeURIComponent(opts.searchQuery) : seq.collection === 'timeline' ? '?collection=timeline' : '';
       const r = await api('GET', '/stacks/' + encodeURIComponent(id) + filter);
       const files = (r.items || []).map(m => m.file);
       if (files.length < 2) return;
@@ -1422,18 +1422,19 @@ function addStackBadge(tile, others, loadOthers) {
   tile.querySelector('.thumb').append(badge);
 }
 
-function resultTile(it, files) {
+function resultTile(it, files, searchQuery) {
   const f = it.file;
+  if (searchQuery) f.stack = it.stack; // viewer navigation uses the same filtered stack size as the grid
   const img = h('img', { alt: it.caption || f.name, loading: 'lazy' });
-  const tile = h('div', { class: 'tile', title: f.path, onclick: () => preview(f, { labels: it, siblings: files }) },
+  const tile = h('div', { class: 'tile', title: f.path, onclick: () => preview(f, { labels: it, siblings: files, searchQuery }) },
     h('div', { class: 'thumb' }, img),
     h('div', { class: 'cap desc' }, it.caption || f.name));
   lazyThumb(img, f.id, 'small');
   tile._file = f;
   if (it.stack) {
     addStackBadge(tile, it.stack.count - 1, async () => {
-      const r = await api('GET', '/stacks/' + encodeURIComponent(it.stack.id));
-      return (r.items || []).filter(m => m.file.id !== f.id).map(m => resultTile({ ...m, stack: null }, files));
+      const r = await api('GET', '/stacks/' + encodeURIComponent(it.stack.id) + (searchQuery ? '?q=' + encodeURIComponent(searchQuery) : ''));
+      return (r.items || []).filter(m => m.file.id !== f.id).map(m => resultTile({ ...m, stack: null }, files, searchQuery));
     });
   }
   return tile;
@@ -1505,36 +1506,6 @@ async function renderTag(params, main) {
   await load();
 }
 
-function searchRating(it, q, mode, rank, saved) {
-  const controls = h('div', { class: 'search-rating', role: 'group', 'aria-label': 'Rate this search result',
-    onclick: e => e.stopPropagation() });
-  let current = saved.get(it.file.sha256) || { rating: it.rating || '', reason: it.reason || '' };
-  const good = h('button', { type: 'button', class: 'small', onclick: () => vote(current.rating === 'good' ? '' : 'good') }, 'Good match');
-  const bad = h('button', { type: 'button', class: 'small', onclick: () => vote(current.rating === 'bad' ? '' : 'bad') }, 'Poor match');
-  const why = h('select', { 'aria-label': 'Why is this a poor match?', onchange: () => vote('bad', why.value) },
-    [['', 'Reason (optional)'], ['excluded-subject', 'Shows something I excluded'], ['missing-subject', 'Missing what I asked for'],
-      ['wrong-caption', 'Description is wrong'], ['other', 'Other reason']].map(([v, label]) => h('option', { value: v }, label)));
-  async function vote(rating, reason = '') {
-    good.disabled = bad.disabled = why.disabled = true;
-    try {
-      await api('PUT', '/search/feedback/' + encodeURIComponent(it.file.id), { query: q, rating, reason, rank, mode });
-      current = { rating, reason };
-      saved.set(it.file.sha256, current);
-      toast(rating ? 'Feedback saved for this search' : 'Feedback removed');
-    } catch (e) { toast(friendly(e), 'err'); }
-    finally { good.disabled = bad.disabled = why.disabled = false; paint(); }
-  }
-  function paint() {
-    good.setAttribute('aria-pressed', String(current.rating === 'good'));
-    bad.setAttribute('aria-pressed', String(current.rating === 'bad'));
-    why.hidden = current.rating !== 'bad';
-    why.value = current.reason;
-  }
-  controls.append(good, bad, why);
-  paint();
-  return controls;
-}
-
 async function exportSearchFeedback() {
   try {
     const res = await api('GET', '/search/feedback', undefined, { raw: true });
@@ -1575,12 +1546,124 @@ async function renderSearch(params, main) {
   }
   const sort = params.get('sort') || '';
   const limit = 60;
-  const saved = new Map();
+  const hidden = new Map(); // includes optimistic votes while the request is in flight
+  const local = new Map(); // overrides responses that were already in flight
+  const pending = new Set();
+  let syncGrid = () => {};
+  let generation = 0;
+  let revision = 0;
+  const hiddenSummary = h('summary');
+  const hiddenList = h('div', { class: 'hidden-matches-list' });
+  const review = h('details', { class: 'hidden-matches', hidden: true }, hiddenSummary, hiddenList);
+  review.addEventListener('toggle', paintReview);
   const thinking = h('p', { class: 'thinking hidden' });
   const plan = h('div');
   const results = h('div', null, h('p', { class: 'muted' }, 'Searching…'));
-  body.replaceChildren(thinking, plan, results);
+  body.replaceChildren(thinking, plan, review, results);
   const again = extra => nav('search', { q, ...(sort ? { sort } : {}), ...extra });
+
+  function receiveHidden(rows, readRevision) {
+    if (readRevision === revision && !pending.size) local.clear();
+    hidden.clear();
+    for (const row of rows || []) hidden.set(row.sha256, row);
+    for (const [sha, row] of local) {
+      if (row) hidden.set(sha, row); else hidden.delete(sha);
+    }
+    paintReview();
+  }
+
+  function paintReview() {
+    review.hidden = !hidden.size;
+    hiddenSummary.textContent = 'Hidden for this search (' + hidden.size + ')';
+    if (!review.open) return;
+    hiddenList.replaceChildren(...Array.from(hidden.values(), row => {
+      const reason = h('select', { 'aria-label': 'Reason for hiding ' + row.label,
+        disabled: pending.has(row.sha256), onchange: () => editHidden(row, 'bad', reason.value) },
+        [['', 'Reason (optional)'], ['excluded-subject', 'Shows something I excluded'], ['missing-subject', 'Missing what I asked for'],
+          ['wrong-caption', 'Description is wrong'], ['other', 'Other reason']].map(([v, label]) => h('option', { value: v }, label)));
+      reason.value = row.reason || '';
+      return h('div', { class: 'hidden-match' }, h('span', null, row.label), reason,
+        h('button', { type: 'button', class: 'small', disabled: pending.has(row.sha256), onclick: () => editHidden(row, '') }, 'Undo'));
+    }));
+  }
+
+  function writeVote(row, rating, reason = '') {
+    return api('PUT', '/search/feedback/' + encodeURIComponent(row.id), { query: q, rating, reason, rank: row.rank, mode: row.mode });
+  }
+
+  async function editHidden(row, rating, reason = '') {
+    if (pending.has(row.sha256) || !hidden.has(row.sha256)) return;
+    pending.add(row.sha256);
+    paintReview();
+    try {
+      await writeVote(row, rating, reason);
+      revision++;
+      if (rating === 'bad') {
+        const updated = { ...row, reason };
+        local.set(row.sha256, updated);
+        hidden.set(row.sha256, updated);
+        toast('Reason saved');
+      } else {
+        local.set(row.sha256, null);
+        hidden.delete(row.sha256);
+        const restored = syncGrid(row.sha256);
+        toast('Poor match removed');
+        // A previously saved vote can hide a photo before any page is loaded.
+        if (!restored && results.isConnected) await run();
+      }
+    } catch (e) { toast(friendly(e), 'err'); }
+    finally { pending.delete(row.sha256); paintReview(); }
+  }
+
+  function ratingButtons(it, mode, rank) {
+    const row = { id: it.file.id, sha256: it.file.sha256, label: it.caption || it.file.name, rank, mode };
+    const controls = h('div', { class: 'search-rating', role: 'group', 'aria-label': 'Rate this search result',
+      onclick: e => e.stopPropagation() });
+    const good = h('button', { type: 'button', class: 'small', 'aria-pressed': String(it.rating === 'good'),
+      onclick: () => vote(it.rating === 'good' ? '' : 'good') }, 'Good match');
+    const bad = h('button', { type: 'button', class: 'small', onclick: () => vote('bad') }, 'Poor match');
+    async function vote(rating) {
+      const sha = row.sha256;
+      if (pending.has(sha)) return;
+      pending.add(sha);
+      good.disabled = bad.disabled = true;
+      if (rating === 'bad') {
+        revision++;
+        local.set(sha, row);
+        hidden.set(sha, row);
+        const tile = controls.closest('.tile');
+        const neighbor = tile?.nextElementSibling || tile?.previousElementSibling;
+        const moveFocus = document.activeElement === bad;
+        syncGrid();
+        paintReview();
+        if (moveFocus) (neighbor?.querySelector('.search-rating button:last-child') || hiddenSummary).focus({ preventScroll: true });
+      }
+      try {
+        await writeVote(row, rating);
+        revision++;
+        it.rating = rating;
+        good.setAttribute('aria-pressed', String(rating === 'good'));
+        if (!results.isConnected) return;
+        if (rating === 'bad') {
+          toast('Hidden from this search. ', '', h('button', { class: 'small', onclick: () => editHidden(row, '') }, 'Undo'));
+        } else toast(rating ? 'Good match saved' : 'Feedback removed');
+      } catch (e) {
+        if (rating === 'bad') {
+          revision++;
+          local.set(sha, null);
+          hidden.delete(sha);
+          syncGrid(sha);
+        }
+        toast(friendly(e), 'err');
+      } finally {
+        pending.delete(sha);
+        good.disabled = bad.disabled = false;
+        paintReview();
+      }
+    }
+    controls.append(good, bad);
+    return controls;
+  }
 
   // What the request was taken to mean, and how to change it.
   function drawPlan(r) {
@@ -1610,27 +1693,34 @@ async function renderSearch(params, main) {
         })()) : null);
   }
 
-  function drawResults(r) {
+  function drawResults(r, readRevision) {
     const items = r.items || [];
     const notes = [];
     if (r.translated) notes.push('Searched for “' + r.translated + '”');
     if (r.mode === 'keyword') notes.push('The model server is not answering, so only exact words were matched');
-    const total = Math.max(r.total || 0, items.length);
-    if (!items.length) {
-      info.textContent = [...notes, searchProgress(st)].filter(Boolean).join(' · ');
-      results.replaceChildren(h('div', { class: 'empty' }, 'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.')));
-      return;
-    }
+    receiveHidden(r.hidden, readRevision);
+    let total = r.total ?? items.length;
+    let countedHidden = new Set((r.hidden || []).map(row => row.sha256));
+    let after = '';
     const files = [];
+    const loaded = new Map();
     const grid = h('div', { class: 'grid' });
     const holder = h('div');
     const sel = selectionFor(grid, holder, () => q);
     const share = h('button', { class: 'small', onclick: () => shareDialog(files, q) });
+    const toolbar = h('div', { class: 'toolbar' }, h('button', { class: 'small', onclick: sel.toggle }, 'Select'), share);
+    const empty = h('div', { class: 'empty' }, 'No matching photos to show.');
     const more = h('button', { onclick: async () => {
       more.disabled = true;
       try {
-        const page = await api('GET', '/search?page=' + encodeURIComponent(r.page) + '&limit=' + limit + '&offset=' + files.length);
-        if (grid.isConnected) append(page.items);
+        const before = revision;
+        const page = await api('GET', '/search?page=' + encodeURIComponent(r.page) + '&limit=' + limit + '&after=' + encodeURIComponent(after));
+        if (!grid.isConnected) return;
+        receiveHidden(page.hidden, before);
+        total = page.total;
+        countedHidden = new Set((page.hidden || []).map(row => row.sha256));
+        append(page.items, page.offset);
+        if (!page.items.length) more.hidden = true;
       } catch (e) {
         if (e.status === 410 && grid.isConnected) {
           toast('These results expired. Refreshing the search.');
@@ -1638,32 +1728,66 @@ async function renderSearch(params, main) {
         } else toast(friendly(e), 'err');
       } finally { more.disabled = false; }
     } }, 'Show more');
-    function append(batch) {
-      for (const it of batch) {
-        files.push(it.file);
-        const tile = resultTile(it, files);
-        tile.append(searchRating(it, q, r.mode, files.length, saved));
-        grid.append(tile);
+
+    function append(batch, offset) {
+      for (const [i, it] of batch.entries()) {
+        after = it.file.id;
+        if (loaded.has(it.file.sha256)) continue;
+        const tile = resultTile(it, files, q);
+        tile.append(ratingButtons(it, r.mode, offset + i + 1));
+        loaded.set(it.file.sha256, tile);
       }
-      info.textContent = [(files.length < total ? 'Showing ' + files.length + ' of ' + total : total.toLocaleString()) +
-        (total === 1 ? ' result' : ' results'), ...notes, searchProgress(st)].filter(Boolean).join(' · ');
-      share.textContent = 'Share these ' + files.length;
-      more.hidden = !r.page || files.length >= total;
-      sel.paint();
+      syncGrid();
     }
-    results.replaceChildren(h('div', { class: 'toolbar' }, h('button', { class: 'small', onclick: sel.toggle }, 'Select'), share),
-      holder, grid, h('div', { class: 'more-row' }, more));
-    append(items);
+
+    syncGrid = restoredSHA => {
+      files.length = 0;
+      let visibleTotal = total;
+      for (const [sha, tile] of loaded) {
+        if (countedHidden.has(sha)) visibleTotal++;
+        if (hidden.has(sha)) {
+          visibleTotal--;
+          if (tile.parentNode) {
+            while (tile.nextElementSibling?.classList.contains('stack-member')) tile.nextElementSibling.remove();
+            sel.forget(tile._file.id);
+            tile.remove();
+          }
+        } else {
+          files.push(tile._file);
+        }
+      }
+      // Insert new or restored tiles in rank order without reloading existing thumbnails.
+      let next = null;
+      for (let i = files.length - 1; i >= 0; i--) {
+        const tile = loaded.get(files[i].sha256);
+        if (!tile.parentNode) grid.insertBefore(tile, next);
+        next = tile;
+      }
+      info.textContent = [(files.length < visibleTotal ? 'Showing ' + files.length + ' of ' + visibleTotal : visibleTotal.toLocaleString()) +
+        (visibleTotal === 1 ? ' result' : ' results'), ...notes, searchProgress(st)].filter(Boolean).join(' · ');
+      share.textContent = 'Share these ' + files.length;
+      more.hidden = !r.page || files.length >= visibleTotal;
+      if (visibleTotal === 0) empty.textContent = hidden.size ? 'No matching photos to show.' :
+        'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.');
+      empty.hidden = visibleTotal !== 0;
+      toolbar.classList.toggle('hidden', !files.length);
+      sel.paint();
+      return loaded.has(restoredSHA);
+    };
+    results.replaceChildren(toolbar, holder, empty, grid, h('div', { class: 'more-row' }, more));
+    append(items, 0);
   }
 
   const url = plain => '/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (sort ? '&sort=' + sort : '') + (plain ? '&plain=1' : '');
   // First the quick answer, by the words as typed. When the request is a
   // sentence the model can read, its answer follows and takes over.
   async function run() {
+    const current = ++generation;
+    const quickRevision = revision;
     const quick = await api('GET', url(true));
-    if (!results.isConnected) return;
+    if (!results.isConnected || current !== generation) return;
     drawPlan(quick);
-    drawResults(quick);
+    drawResults(quick, quickRevision);
     if (!quick.canThink) return;
     let usedQuickResults = false;
     const rememberInteraction = () => { usedQuickResults = true; };
@@ -1671,16 +1795,19 @@ async function renderSearch(params, main) {
     thinking.replaceChildren(h('span', { class: 'dots' }), 'Working out what you mean…');
     thinking.classList.remove('hidden');
     try {
-      const smart = await api('GET', url(false));
-      if (!results.isConnected) return;
-      const apply = () => {
+      let before = revision;
+      let smart = await api('GET', url(false));
+      if (!results.isConnected || current !== generation) return;
+      const apply = async () => {
+        if (before !== revision) { before = revision; smart = await api('GET', url(false)); }
+        if (!results.isConnected || current !== generation) return;
         drawPlan(smart);
-        drawResults(smart);
+        drawResults(smart, before);
         thinking.classList.add('hidden');
       };
       // Keep an active rating, selection or open page intact while the model finishes.
-      if (usedQuickResults) thinking.replaceChildren(h('button', { class: 'small', onclick: apply }, 'Show refined results'));
-      else apply();
+      if (usedQuickResults) thinking.replaceChildren(h('button', { class: 'small', onclick: () => apply().catch(e => toast(friendly(e), 'err')) }, 'Show refined results'));
+      else await apply();
     } catch {
       thinking.classList.add('hidden'); // keep the quick answer if the model is unavailable
     } finally {
@@ -1982,7 +2109,7 @@ function selectionFor(container, host, suggestTitle, { target, remove, collectio
     if (picked.has(t._file.id)) picked.delete(t._file.id); else picked.set(t._file.id, t._file);
     paint();
   }, true);
-  return { toggle: () => set(!on), paint };
+  return { toggle: () => set(!on), paint, forget: id => picked.delete(id) };
 }
 
 function copyButton(text, label = 'Copy link') {

@@ -230,10 +230,11 @@ Size: medium. Depends on M1, M3, M4 for the filters to mean anything.
 
 ### M8. Learn search preferences on the local Spark
 
-The dashboard collects explicit query–photo judgments. **Good match** and **Poor match**
-change the order on the next best-match search for the same words. A poor match can
-identify an excluded subject, a missing subject or an inaccurate caption. Click the
-selected rating again to clear it. The catalog stores one editable example per query
+The dashboard collects explicit query–photo judgments. **Good match** promotes a photo
+on the next relevance search for the same words. **Poor match** hides it from those
+results immediately, including subsequent pages and searches. Open **Hidden for
+this search** to undo a vote or flag an excluded subject, a missing subject or an
+inaccurate caption. The catalog stores one editable example per query
 and content hash, including the caption, tags, rank and model names at the time of
 the vote. **Search → Export feedback** downloads these examples as private JSONL.
 

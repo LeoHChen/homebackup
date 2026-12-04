@@ -229,12 +229,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		offset = n
 	}
 	if id := q.Get("page"); id != "" {
-		all, ok := s.pages.get(id)
-		if !ok {
-			writeError(w, 410, "expired", "these results expired; repeat the search")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"items": s.searchPage(r, all, offset, limit), "total": len(all), "offset": offset, "page": id})
+		s.continueSearch(w, r, id, offset, limit)
 		return
 	}
 	opt := search.Options{KeepStackMembers: true, Plain: q.Get("plain") != ""}
@@ -275,32 +270,31 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ratings, err := s.Engine.Catalog.SearchFeedback(r.Context(), q.Get("q"))
+	bySHA, hidden, err := s.searchVotes(r, q.Get("q"))
 	if err != nil {
 		s.internalError(w, err)
 		return
 	}
-	bySHA := make(map[string]catalog.SearchFeedback, len(ratings))
-	for _, v := range ratings {
-		bySHA[v.SHA256] = v
-	}
 	relevance := res.Plan.Sort == "" && (res.Mode != "browse" || opt.Sort == "relevance")
-	if relevance && len(ratings) > 0 {
-		priority := func(sha string) int {
-			switch bySHA[sha].Rating {
-			case "good":
-				return 1
-			case "bad":
-				return -1
+	if relevance && len(bySHA) > 0 {
+		sort.SliceStable(res.Hits, func(i, j int) bool {
+			return bySHA[res.Hits[i].SHA256].Rating == "good" && bySHA[res.Hits[j].SHA256].Rating != "good"
+		})
+	}
+	hiddenInStack := map[string]int{}
+	if lib != nil {
+		for sha, vote := range bySHA {
+			if vote.Rating == "bad" {
+				if it := lib.BySHA(sha); it != nil && it.Stack != nil {
+					hiddenInStack[it.Stack.ID]++
+				}
 			}
-			return 0
 		}
-		sort.SliceStable(res.Hits, func(i, j int) bool { return priority(res.Hits[i].SHA256) > priority(res.Hits[j].SHA256) })
 	}
 	all := make([]SearchItemJSON, 0, len(res.Hits))
 	stacks := map[string]bool{}
 	for _, h := range res.Hits {
-		if h.Stack != nil && stacks[h.Stack.ID] {
+		if bySHA[h.SHA256].Rating == "bad" || (h.Stack != nil && stacks[h.Stack.ID]) {
 			continue
 		}
 		var f *catalog.File
@@ -322,14 +316,20 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			stacks[h.Stack.ID] = true
 		}
 		it := searchItem(h, *f, count)
+		if it.Stack != nil {
+			it.Stack.Count -= hiddenInStack[it.Stack.ID]
+			if it.Stack.Count < 2 {
+				it.Stack = nil
+			}
+		}
 		review := bySHA[h.SHA256]
 		it.Rating, it.Reason = review.Rating, review.Reason
 		all = append(all, it)
 	}
 	items := s.searchPage(r, all, offset, limit)
-	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "offset": offset, "total": len(all), "understood": understood(res.Plan, res.Mode)}
+	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "offset": offset, "total": len(all), "hidden": hidden, "understood": understood(res.Plan, res.Mode)}
 	if offset < len(all) && len(items) < len(all)-offset {
-		out["page"] = s.pages.keep(all)
+		out["page"] = s.pages.keep(q.Get("q"), all)
 	}
 	if res.Translated != "" {
 		out["translated"] = res.Translated
@@ -429,6 +429,26 @@ func (s *Server) stackMembers(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internalError(w, err)
 		return
+	}
+	if query := r.URL.Query().Get("q"); query != "" {
+		votes, err := s.Engine.Catalog.SearchFeedback(r.Context(), query)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		hidden := make(map[string]bool, len(votes))
+		for _, v := range votes {
+			if v.Rating == "bad" {
+				hidden[v.SHA256] = true
+			}
+		}
+		visible := make([]search.Hit, 0, len(hits))
+		for _, hit := range hits {
+			if !hidden[hit.SHA256] {
+				visible = append(visible, hit)
+			}
+		}
+		hits = visible
 	}
 	shas := make([]string, len(hits))
 	for i, h := range hits {

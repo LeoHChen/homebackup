@@ -196,6 +196,28 @@ func TestSearchEndpoint(t *testing.T) {
 	if resp, _ := e.req(t, "GET", "/api/v1/stacks/gone", "admin", nil, nil); resp.StatusCode != 404 {
 		t.Errorf("unknown stack = %d", resp.StatusCode)
 	}
+	// Rejecting one member keeps it out of this query, including expanded stacks.
+	stackPath := "/api/v1/stacks/" + page.Items[0].Stack.ID
+	resp, b = e.req(t, "PUT", "/api/v1/search/feedback/"+s2.ID, "admin", strings.NewReader(`{"query":"ridge","rating":"bad"}`), nil)
+	if resp.StatusCode != 204 {
+		t.Fatalf("rate stack: %d %s", resp.StatusCode, b)
+	}
+	_, b = e.req(t, "GET", "/api/v1/search?q=ridge&plain=1", "admin", nil, nil)
+	visible := decode[struct {
+		Total int
+		Items []SearchItemJSON
+	}](t, b)
+	if visible.Total != 1 || len(visible.Items) != 1 || visible.Items[0].File.ID != s1.ID || visible.Items[0].Stack != nil {
+		t.Fatalf("remaining stack representative: %s", b)
+	}
+	_, b = e.req(t, "GET", stackPath+"?q=ridge", "admin", nil, nil)
+	if items := decode[struct{ Items []SearchItemJSON }](t, b).Items; len(items) != 1 || items[0].File.ID != s1.ID {
+		t.Fatalf("query stack: %s", b)
+	}
+	_, b = e.req(t, "GET", stackPath, "admin", nil, nil)
+	if len(decode[struct{ Items []SearchItemJSON }](t, b).Items) != 2 {
+		t.Fatalf("library stack: %s", b)
+	}
 	// The folder listing marks both, and which one to show.
 	_, b = e.req(t, "GET", "/api/v1/files?source=iphone&path=2026/07", "admin", nil, nil)
 	var listing struct {

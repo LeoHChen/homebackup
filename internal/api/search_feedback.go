@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/LeoHChen/homebackup/internal/catalog"
@@ -84,4 +85,48 @@ func (s *Server) exportSearchFeedback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// hiddenSearchResult lets an owner edit the reason or undo a vote after
+// the result is gone. It contains no thumbnail or original-media URL.
+type hiddenSearchResult struct {
+	ID     string `json:"id"`
+	SHA256 string `json:"sha256"`
+	Label  string `json:"label"`
+	Reason string `json:"reason,omitempty"`
+	Rank   int    `json:"rank,omitempty"`
+	Mode   string `json:"mode,omitempty"`
+}
+
+func (s *Server) searchVotes(r *http.Request, query string) (map[string]catalog.SearchFeedback, []hiddenSearchResult, error) {
+	rows, err := s.Engine.Catalog.SearchFeedback(r.Context(), query)
+	if err != nil {
+		return nil, nil, err
+	}
+	bySHA := make(map[string]catalog.SearchFeedback, len(rows))
+	var poor []string
+	for _, v := range rows {
+		bySHA[v.SHA256] = v
+		if v.Rating == "bad" {
+			poor = append(poor, v.SHA256)
+		}
+	}
+	files, err := s.Engine.Catalog.LiveFilesBySHA256(r.Context(), poor)
+	if err != nil {
+		return nil, nil, err
+	}
+	hidden := make([]hiddenSearchResult, 0, len(poor))
+	for _, sha := range poor {
+		if len(files[sha]) == 0 {
+			continue
+		}
+		f := files[sha][0]
+		v := bySHA[sha]
+		label := v.Caption
+		if label == "" {
+			label = f.Name()
+		}
+		hidden = append(hidden, hiddenSearchResult{ID: strconv.FormatInt(f.ID, 10), SHA256: sha, Label: label, Reason: v.Reason, Rank: v.Rank, Mode: v.Mode})
+	}
+	return bySHA, hidden, nil
 }
