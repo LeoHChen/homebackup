@@ -228,6 +228,40 @@ Size: medium. Depends on M1; trips depend on M3.
 
 Size: medium. Depends on M1, M3, M4 for the filters to mean anything.
 
+### M8. Learn search preferences on the local Spark
+
+The dashboard collects explicit query–photo judgments. **Good match** and **Poor match**
+change the order on the next best-match search for the same words. A poor match can
+identify an excluded subject, a missing subject or an inaccurate caption. Click the
+selected rating again to clear it. The catalog stores one editable example per query
+and content hash, including the caption, tags, rank and model names at the time of
+the vote. **Search → Export feedback** downloads these examples as private JSONL.
+
+1. **Build a private benchmark.** Judge both good results and convincing near misses.
+   Include detail shots, portraits, exclusions, places and ordinary searches. Review a
+   sample further down each list. Keep unjudged items unlabeled. Reserve whole query
+   families for evaluation and keep duplicate photos and bursts in the same partition.
+   Measure the baseline with personal vote overrides off to avoid giving it the answers.
+2. **Train a small text reranker on Spark.** Use the existing retriever to generate
+   candidates. Score each query together with a candidate caption and tags. Compare
+   an off-the-shelf reranker against one trained on the owner's positive and negative
+   pairs. Keep examples with inaccurate captions for a separate visual review set.
+   A caption-only model cannot recover details absent from its inputs. Run experiments
+   outside interactive search hours. [Sentence Transformers training guide](https://www.sbert.net/docs/cross_encoder/training_overview.html)
+3. **Test on unseen searches.** Compare top-ten ranking quality (nDCG@10), the number of
+   explicit exclusion violations, relevant pictures retrieved before reranking, and
+   end-to-end latency. Run the existing private search checks too. Promote a versioned
+   reranker only when it beats the baseline on the held-out judgments and meets the
+   owner's latency budget. Keep the existing ranker as a fallback.
+4. **Decide whether to tune vision.** If caption errors dominate, collect corrected
+   captions for an opt-in set of images and compare a vision adapter against the
+   current captioner on unseen images. Evaluate an embedding change separately,
+   since it requires recomputing library vectors. [NVIDIA DGX Spark playbooks](https://build.nvidia.com/spark)
+
+Feed additional judgments into subsequent offline evaluations. The dataset export and
+per-query ranking are implemented. Model training, benchmarking and serving a learned
+reranker are future work.
+
 ## Across all milestones
 
 - **Deploying:** on macOS a server build must be signed the same way as

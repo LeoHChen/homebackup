@@ -1505,6 +1505,46 @@ async function renderTag(params, main) {
   await load();
 }
 
+function searchRating(it, q, mode, rank, saved) {
+  const controls = h('div', { class: 'search-rating', role: 'group', 'aria-label': 'Rate this search result',
+    onclick: e => e.stopPropagation() });
+  let current = saved.get(it.file.sha256) || { rating: it.rating || '', reason: it.reason || '' };
+  const good = h('button', { type: 'button', class: 'small', onclick: () => vote(current.rating === 'good' ? '' : 'good') }, 'Good match');
+  const bad = h('button', { type: 'button', class: 'small', onclick: () => vote(current.rating === 'bad' ? '' : 'bad') }, 'Poor match');
+  const why = h('select', { 'aria-label': 'Why is this a poor match?', onchange: () => vote('bad', why.value) },
+    [['', 'Reason (optional)'], ['excluded-subject', 'Shows something I excluded'], ['missing-subject', 'Missing what I asked for'],
+      ['wrong-caption', 'Description is wrong'], ['other', 'Other reason']].map(([v, label]) => h('option', { value: v }, label)));
+  async function vote(rating, reason = '') {
+    good.disabled = bad.disabled = why.disabled = true;
+    try {
+      await api('PUT', '/search/feedback/' + encodeURIComponent(it.file.id), { query: q, rating, reason, rank, mode });
+      current = { rating, reason };
+      saved.set(it.file.sha256, current);
+      toast(rating ? 'Feedback saved for this search' : 'Feedback removed');
+    } catch (e) { toast(friendly(e), 'err'); }
+    finally { good.disabled = bad.disabled = why.disabled = false; paint(); }
+  }
+  function paint() {
+    good.setAttribute('aria-pressed', String(current.rating === 'good'));
+    bad.setAttribute('aria-pressed', String(current.rating === 'bad'));
+    why.hidden = current.rating !== 'bad';
+    why.value = current.reason;
+  }
+  controls.append(good, bad, why);
+  paint();
+  return controls;
+}
+
+async function exportSearchFeedback() {
+  try {
+    const res = await api('GET', '/search/feedback', undefined, { raw: true });
+    const url = URL.createObjectURL(await res.blob());
+    const link = h('a', { href: url, download: 'search-feedback.jsonl' });
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast(friendly(e), 'err'); }
+}
+
 async function renderSearch(params, main) {
   if (!params.get('q') && (params.get('tag') || params.get('kind'))) return renderTag(params, main);
   const q = (params.get('q') || '').trim();
@@ -1513,7 +1553,7 @@ async function renderSearch(params, main) {
     input, h('button', { type: 'submit', class: 'primary' }, 'Search'));
   const info = h('p', { class: 'hint' });
   const body = h('div');
-  main.replaceChildren(pageHead('Search'), form, info, body);
+  main.replaceChildren(pageHead('Search', h('button', { class: 'small', onclick: exportSearchFeedback }, 'Export feedback')), form, info, body);
   if (!q) setTimeout(() => input.focus(), 0);
 
   const st = await api('GET', '/search/status').catch(e => (e.status === 404 ? { enabled: false, old: true } : Promise.reject(e)));
@@ -1534,8 +1574,9 @@ async function renderSearch(params, main) {
     return;
   }
   const sort = params.get('sort') || '';
-  let limit = 60;
-  const thinking = h('p', { class: 'thinking hidden' }, h('span', { class: 'dots' }), 'Working out what you mean…');
+  const limit = 60;
+  const saved = new Map();
+  const thinking = h('p', { class: 'thinking hidden' });
   const plan = h('div');
   const results = h('div', null, h('p', { class: 'muted' }, 'Searching…'));
   body.replaceChildren(thinking, plan, results);
@@ -1547,6 +1588,7 @@ async function renderSearch(params, main) {
     if (!u) { plan.replaceChildren(); return; }
     const chips = [];
     for (const t of u.queries || []) chips.push(h('span', { class: 'chip' }, t));
+    for (const word of u.excluded || []) chips.push(h('span', { class: 'chip when' }, 'Exclude ' + word));
     if (u.when) chips.push(h('span', { class: 'chip when' }, '🗓 ' + u.when));
     if (u.media) chips.push(h('span', { class: 'chip when' }, { video: 'Videos', screenshot: 'Screenshots', document: 'Documents' }[u.media] || u.media));
     if (u.camera) chips.push(h('span', { class: 'chip when' }, '📷 ' + u.camera));
@@ -1554,7 +1596,7 @@ async function renderSearch(params, main) {
     for (const name of u.people || []) chips.push(h('span', { class: 'chip when' }, '👤 ' + name));
     const order = h('select', { class: 'sort', 'aria-label': 'Order', onchange: () => again({ sort: order.value }) },
       [['relevance', 'Best match first'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, t]) => h('option', { value: v, selected: v === u.sort }, t)));
-    const shown = u.smart || u.when || u.media || u.camera || u.place || (u.people || []).length;
+    const shown = u.smart || (u.excluded || []).length || u.when || u.media || u.camera || u.place || (u.people || []).length;
     plan.replaceChildren(
       h('div', { class: 'planbar' },
         shown ? h('span', { class: 'hint' }, u.smart ? 'Looking for' : 'Searching') : null,
@@ -1574,47 +1616,78 @@ async function renderSearch(params, main) {
     if (r.translated) notes.push('Searched for “' + r.translated + '”');
     if (r.mode === 'keyword') notes.push('The model server is not answering, so only exact words were matched');
     const total = Math.max(r.total || 0, items.length);
-    info.textContent = [items.length ? (total > items.length ? 'Showing ' + items.length + ' of ' + total.toLocaleString() + ' results' : items.length + (items.length === 1 ? ' result' : ' results')) : '', ...notes, searchProgress(st)].filter(Boolean).join(' · ');
     if (!items.length) {
+      info.textContent = [...notes, searchProgress(st)].filter(Boolean).join(' · ');
       results.replaceChildren(h('div', { class: 'empty' }, 'Nothing matches “' + q + '”' + (st.running ? ' yet. Photos are still being described.' : '. Try other words.')));
       return;
     }
-    const files = items.map(it => it.file);
-    const grid = h('div', { class: 'grid' }, items.map(it => resultTile(it, files)));
+    const files = [];
+    const grid = h('div', { class: 'grid' });
     const holder = h('div');
     const sel = selectionFor(grid, holder, () => q);
-    results.replaceChildren(
-      h('div', { class: 'toolbar' },
-        h('button', { class: 'small', onclick: sel.toggle }, 'Select'),
-        h('button', { class: 'small', onclick: () => shareDialog(files, q) }, 'Share these ' + files.length)),
-      holder, grid,
-      total > items.length && limit < 300 ? h('div', { class: 'more-row' }, h('button', { onclick: () => { limit = Math.min(300, limit + 120); run(false).catch(e => toast(friendly(e), 'err')); } }, 'Show more')) : null);
+    const share = h('button', { class: 'small', onclick: () => shareDialog(files, q) });
+    const more = h('button', { onclick: async () => {
+      more.disabled = true;
+      try {
+        const page = await api('GET', '/search?page=' + encodeURIComponent(r.page) + '&limit=' + limit + '&offset=' + files.length);
+        if (grid.isConnected) append(page.items);
+      } catch (e) {
+        if (e.status === 410 && grid.isConnected) {
+          toast('These results expired. Refreshing the search.');
+          try { await run(); } catch (err) { toast(friendly(err), 'err'); }
+        } else toast(friendly(e), 'err');
+      } finally { more.disabled = false; }
+    } }, 'Show more');
+    function append(batch) {
+      for (const it of batch) {
+        files.push(it.file);
+        const tile = resultTile(it, files);
+        tile.append(searchRating(it, q, r.mode, files.length, saved));
+        grid.append(tile);
+      }
+      info.textContent = [(files.length < total ? 'Showing ' + files.length + ' of ' + total : total.toLocaleString()) +
+        (total === 1 ? ' result' : ' results'), ...notes, searchProgress(st)].filter(Boolean).join(' · ');
+      share.textContent = 'Share these ' + files.length;
+      more.hidden = !r.page || files.length >= total;
+      sel.paint();
+    }
+    results.replaceChildren(h('div', { class: 'toolbar' }, h('button', { class: 'small', onclick: sel.toggle }, 'Select'), share),
+      holder, grid, h('div', { class: 'more-row' }, more));
+    append(items);
   }
 
   const url = plain => '/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (sort ? '&sort=' + sort : '') + (plain ? '&plain=1' : '');
   // First the quick answer, by the words as typed. When the request is a
   // sentence the model can read, its answer follows and takes over.
-  async function run(quickFirst) {
-    let r = null;
-    if (quickFirst) {
-      r = await api('GET', url(true));
-      drawPlan(r);
-      drawResults(r);
-      if (!r.canThink) return;
-    }
+  async function run() {
+    const quick = await api('GET', url(true));
+    if (!results.isConnected) return;
+    drawPlan(quick);
+    drawResults(quick);
+    if (!quick.canThink) return;
+    let usedQuickResults = false;
+    const rememberInteraction = () => { usedQuickResults = true; };
+    results.addEventListener('click', rememberInteraction, true);
+    thinking.replaceChildren(h('span', { class: 'dots' }), 'Working out what you mean…');
     thinking.classList.remove('hidden');
     try {
       const smart = await api('GET', url(false));
-      if (!results.isConnected) return; // another page by now
-      drawPlan(smart);
-      drawResults(smart);
-    } catch (e) {
-      if (!r) throw e; // otherwise the quick answer stays
+      if (!results.isConnected) return;
+      const apply = () => {
+        drawPlan(smart);
+        drawResults(smart);
+        thinking.classList.add('hidden');
+      };
+      // Keep an active rating, selection or open page intact while the model finishes.
+      if (usedQuickResults) thinking.replaceChildren(h('button', { class: 'small', onclick: apply }, 'Show refined results'));
+      else apply();
+    } catch {
+      thinking.classList.add('hidden'); // keep the quick answer if the model is unavailable
     } finally {
-      thinking.classList.add('hidden');
+      results.removeEventListener('click', rememberInteraction, true);
     }
   }
-  await run(true);
+  await run();
 }
 
 // ---------- albums ----------

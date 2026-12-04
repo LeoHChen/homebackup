@@ -979,10 +979,11 @@ paths:
         understood. Returns 404 with code not_enabled when search is not set
         up.
       parameters:
-        - { name: q, in: query, schema: { type: string }, description: "What to look for, in plain language. Required unless tag or kind is given." }
+        - { name: q, in: query, schema: { type: string }, description: "What to look for, in plain language. Required unless tag, kind, or a saved result page is given." }
         - { name: tag, in: query, schema: { type: string }, description: "Without q: every picture with exactly this tag, newest folder first (mode is then \"tag\" and the response has total and offset)" }
         - { name: kind, in: query, schema: { type: string, enum: [photo, screenshot, document, other] }, description: "Without q: every picture of this kind" }
-        - { name: offset, in: query, schema: { type: integer, default: 0 }, description: "With tag or kind: how many results to skip" }
+        - { name: offset, in: query, schema: { type: integer, default: 0 }, description: "Number of displayable results to skip" }
+        - { name: page, in: query, schema: { type: string }, description: "Continue a saved result order using offset and limit." }
         - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 300 } }
         - { name: source, in: query, schema: { type: string }, description: "Only files in this source" }
         - { name: sort, in: query, schema: { type: string, enum: [relevance, newest, oldest] }, description: "The order of the results, whatever the request says. Default: what the request asks for, else best match first." }
@@ -996,7 +997,9 @@ paths:
                 type: object
                 properties:
                   query: { type: string }
-                  total: { type: integer, description: "How many pictures match in all" }
+                  total: { type: integer, description: "Number of displayable results after filtering and grouping" }
+                  offset: { type: integer }
+                  page: { type: string, description: "Short-lived snapshot identifier for retrieving more results" }
                   mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, place, kind, or camera, and every such picture is listed." }
                   translated: { type: string, description: "The English form of a query asked in another language" }
                   canThink: { type: boolean, description: "With plain: the model has not read this request; the same search without plain asks it" }
@@ -1004,6 +1007,7 @@ paths:
                     type: object
                     description: What the request was taken to mean.
                     properties:
+                      excluded: { type: array, items: { type: string, enum: [people, men, women, faces] } }
                       queries: { type: array, items: { type: string }, description: "What the pictures should show; empty when the request was only about time, kind, or camera" }
                       when: { type: string, description: "The dates asked for, in words" }
                       from: { type: string, format: date }
@@ -1026,12 +1030,45 @@ paths:
                         tags: { type: array, items: { type: string } }
                         text: { type: string, description: "Legible text in the picture" }
                         score: { type: number, description: "Higher is better; comparable only within one response" }
+                        rating: { type: string, enum: [good, bad] }
+                        reason: { type: string }
                         copies: { type: integer, description: "How many files have this same content" }
                         stack: { $ref: "#/components/schemas/Stack" }
                         taken: { $ref: "#/components/schemas/WallTime" }
                         place: { type: string, example: "Kyoto, Japan" }
         "400": { description: Missing q or invalid limit }
         "404": { description: Search is not set up }
+        "410": { description: Saved search expired. Repeat the original search. }
+  /search/feedback/{id}:
+    put:
+      summary: Set or clear the owner's judgment for this query and photo
+      parameters:
+        - { $ref: "#/components/parameters/FileId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query, rating]
+              properties:
+                query: { type: string }
+                rating: { type: string, enum: [good, bad, ""] }
+                reason: { type: string, enum: [excluded-subject, missing-subject, wrong-caption, other, ""] }
+                rank: { type: integer, minimum: 0 }
+                mode: { type: string, enum: [semantic, keyword, browse] }
+      responses:
+        "204": { description: Feedback saved or cleared }
+        "400": { description: Invalid feedback }
+        "404": { description: No indexed result for this file }
+  /search/feedback:
+    get:
+      summary: Download the owner's judgments for local evaluation or training
+      responses:
+        "200":
+          description: One JSON object per line, including query, content hash, label, reason, caption, tags, rank and model provenance
+          content:
+            application/x-ndjson: { schema: { type: string } }
   /shares:
     get:
       summary: List shared albums
