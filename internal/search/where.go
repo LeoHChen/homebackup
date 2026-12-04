@@ -190,6 +190,14 @@ func (l *Library) Guessed() (nearby, model int) {
 // Group returns the place group with the given key, or nil.
 func (l *Library) Group(key string) *PlaceGroup { return l.groups[key] }
 
+// Contains reports whether the coordinates resolved to a place in this group.
+func (g *PlaceGroup) Contains(p *places.Place) bool {
+	if g == nil || p == nil {
+		return false
+	}
+	return (g.Kind == "country" && p.CC == g.Key) || (g.Kind == "region" && p.RegionKey() == g.Key) || (g.Kind == "town" && p.Name != "" && townKey(p) == g.Key)
+}
+
 // In returns the tiles of a place group, newest first.
 func (l *Library) In(g *PlaceGroup) []*Item {
 	var out []*Item
@@ -198,7 +206,7 @@ func (l *Library) In(g *PlaceGroup) []*Item {
 		if p == nil || !pt.it.Tile {
 			continue
 		}
-		if (g.Kind == "country" && p.CC == g.Key) || (g.Kind == "region" && p.RegionKey() == g.Key) || (g.Kind == "town" && p.Name != "" && townKey(p) == g.Key) {
+		if g.Contains(p) {
 			out = append(out, pt.it)
 		}
 	}

@@ -88,6 +88,19 @@ func TestPeople(t *testing.T) {
 	if p := decode[struct{ Person PersonJSON }](t, b).Person; resp.StatusCode != 200 || p.Name != "Anna" || p.Pictures != 3 {
 		t.Fatalf("naming = %d %s", resp.StatusCode, b)
 	}
+	// Person albums also resolve locally named face groups without Takeout metadata.
+	resp, b = e.req(t, "POST", "/api/v1/albums", "admin", jsonBody(map[string]any{
+		"title": "Portraits", "rule": map[string]string{"kind": "person", "value": "anna"},
+	}), nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create person album: %s", b)
+	}
+	albumID := decode[map[string]string](t, b)["id"]
+	_, b = e.req(t, "GET", "/api/v1/albums/"+albumID, "admin", nil, nil)
+	if a := decode[struct{ Album albumView }](t, b).Album; a.Count != 3 || a.ID != albumID {
+		t.Fatalf("person album: %s", b)
+	}
+
 	_, b = e.req(t, "GET", "/api/v1/people/"+anna+"/photos", "admin", nil, nil)
 	ph := decode[struct {
 		Total int

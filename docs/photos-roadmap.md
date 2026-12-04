@@ -1,7 +1,7 @@
 # Photos roadmap: a personal Google Photos on the home server
 
 Status: M0, M1, M3, and M4 are built. M2 still needs a real iPhone run
-and Google Takeout import. Manual and imported albums in M5 and the first
+and Google Takeout import. Manual, automatic, and imported albums in M5 and the first
 part of M7 are built (2026-12-02). The remaining milestones are ordered by
 what unlocks the most; none has a date.
 
@@ -43,7 +43,7 @@ up — with the photos, the index, and the models all at home.
 | Google Takeout import with descriptions, places, albums, and people | Done on test exports. The Albums page groups imported pictures by album name. |
 | iPhone photo backup that skips what the server holds; "Free up space" | Built, compiled, and unit-tested; not yet tried on a phone |
 | People: faces grouped and named, searchable; a summary of the library | Built; to be tried |
-| Albums, memories | Manual and imported albums built. Auto albums and memories are pending. |
+| Albums, memories | Manual, automatic, and imported albums built. Memories are pending. |
 
 ## What Google Photos does, and what to do about it
 
@@ -59,7 +59,7 @@ not useful for one person at home, or needs generative models.
 | People and pets | Face groups: name, merge, hide, choose cover; pets with people | People: built (M4). Pets: later. |
 | Places | Places collection | Built (M3), with a map |
 | Collections | Favorites, Screenshots, Documents, Videos, Recently added, Archive, Locked folder | Build: screenshots and documents exist as kinds; the rest in M5 |
-| Albums | Albums, auto-updating albums by face group | Build (M5); auto albums by person, place, or tag |
+| Albums | Albums, auto-updating albums by face group | Built in M5, including rules for person, place, tag, and date |
 | Memories | Time-based and themed memories, year recap | Build (M6): on this day, trips, year in review |
 | Stacks | Similar photos stacked with a top pick | Built: similar shots within a minute. Later (M6): RAW+JPEG |
 | Duplicates | None documented | Build (M6): a review page for exact and near duplicates |
@@ -183,14 +183,15 @@ landmarks, and neighbourhoods; trips (M6).
   with the most pictures.
 
 Left for later: choosing a cover in the dashboard (the API has it); pets
-(the captions already find "dog" and "cat"); auto albums by person (M5);
+(the captions already find "dog" and "cat"); auto albums by person (built in M5);
 keeping names when the index is rebuilt from nothing.
 
 ### M5. Albums, favorites, archive
 
 - **Manual and Takeout albums (built):** create, rename, add and remove
   pictures, delete an album, and browse albums imported from Google Takeout.
-  Auto albums by person, place, tag, or date range are still pending.
+- **Automatic albums (built)** update as pictures match a person name, place,
+  tag, or inclusive date range. Rules are editable and stored in the catalog.
 - **Favorites, archive** (hidden from the timeline, still searchable), and
   a **hidden** collection behind a second confirmation.
 - **Fix-ups:** edit caption, date, and place; re-describe one photo.

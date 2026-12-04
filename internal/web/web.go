@@ -34,7 +34,7 @@ func Handler(version string) http.Handler {
 		}
 		s := string(b)
 		v := "?v=" + url.QueryEscape(version)
-		for _, asset := range []string{"/static/app.js", "/static/style.css", "/s/_static/share.js", "/s/_static/style.css"} {
+		for _, asset := range []string{"/static/appearance.js", "/s/_static/appearance.js", "/static/app.js", "/static/style.css", "/s/_static/share.js", "/s/_static/style.css"} {
 			s = strings.ReplaceAll(s, `"`+asset+`"`, `"`+asset+v+`"`)
 		}
 		// The script compares this with the version the server reports, to

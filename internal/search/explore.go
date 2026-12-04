@@ -162,6 +162,26 @@ func canonicalTags(docs []doc) map[string]string {
 	return canon
 }
 
+// TagMatcher uses the same singular and plural forms for Explore and albums.
+func TagMatcher(tag string) func([]string) bool {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	forms := map[string]bool{tag: true, tag + "s": true}
+	if strings.HasSuffix(tag, "s") && len(tag) >= 4 {
+		forms[strings.TrimSuffix(tag, "s")] = true
+	}
+	return func(tags []string) bool {
+		if tag == "" {
+			return true
+		}
+		for _, t := range tags {
+			if forms[t] {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // WithTag returns every item that has this tag (in singular or plural), or
 // (when kind is set) is of this kind, one per stack. The order is stable
 // but not meaningful; callers sort by what they know about the files.
@@ -170,28 +190,15 @@ func (ix *Index) WithTag(ctx context.Context, tag, kind string) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
-	tag = strings.ToLower(strings.TrimSpace(tag))
-	forms := map[string]bool{tag: true, tag + "s": true}
-	if strings.HasSuffix(tag, "s") && len(tag) >= 4 {
-		forms[strings.TrimSuffix(tag, "s")] = true
-	}
+	matches := TagMatcher(tag)
 	var hits []Hit
 	for i := range snap.docs {
 		d := &snap.docs[i]
 		if kind != "" && d.labels.Kind != kind {
 			continue
 		}
-		if tag != "" {
-			found := false
-			for _, t := range d.labels.Tags {
-				if forms[t] {
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
+		if !matches(d.labels.Tags) {
+			continue
 		}
 		hits = append(hits, hitOf(d, 0))
 	}
