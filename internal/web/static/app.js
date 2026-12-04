@@ -1183,8 +1183,8 @@ function openViewer(seq, opts = {}) {
   const el = h('div', { class: 'pv' + (infoPref.on ? ' with-info' : ''), role: 'dialog', 'aria-modal': 'true' },
     h('div', { class: 'pv-top' },
       h('button', { class: 'pv-btn', 'aria-label': 'Close', onclick: () => closeViewer() }, '✕'),
-      title, h('span', { class: 'grow' }), extra,
-      h('button', { class: 'pv-btn', title: 'Details (i)', onclick: () => { infoPref.on = el.classList.toggle('with-info'); } }, 'ⓘ Info')),
+      title, h('div', { class: 'pv-actions' }, extra,
+        h('button', { class: 'pv-btn', title: 'Details (i)', onclick: () => { infoPref.on = el.classList.toggle('with-info'); } }, 'ⓘ Info'))),
     h('div', { class: 'pv-body' }, h('div', { class: 'pv-main' }, prev, stage, next), panel));
   const v = viewer = { el, seqs: [seq], shown: 0 };
   const cur = () => v.seqs[v.seqs.length - 1];
@@ -1240,9 +1240,10 @@ function openViewer(seq, opts = {}) {
       d ? h('span', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) : null,
       s.position ? h('span', { class: 'pv-pos' }, s.position) : null);
     const buttons = [];
+    const details = infoPanel(info);
     const stack = s.collection ? item.stack : info.stack;
     if (info.taken) {
-      buttons.push(photoStateButton(f.id, 'favorite', !!info.favorite));
+      buttons.push(photoStateButtons(f.id, 'favorite', !!info.favorite).toolbar, details.archiveButton);
     }
     if (v.seqs.length > 1) buttons.push(h('button', { class: 'pv-btn', onclick: () => { v.seqs.pop(); show(); } }, '← All photos'));
     else if (stack && stack.count > 1) buttons.push(h('button', { class: 'pv-btn', title: 'Similar pictures taken moments apart', onclick: () => openStack(stack.id, f.id) }, '+' + (stack.count - 1) + ' similar'));
@@ -1257,7 +1258,7 @@ function openViewer(seq, opts = {}) {
     }
     buttons.push(h('button', { class: 'pv-btn pv-dl', onclick: () => download(f) }, 'Download'));
     extra.replaceChildren(...buttons);
-    panel.replaceChildren(infoPanel(info));
+    panel.replaceChildren(details.content);
   }
 
   async function openStack(id, fileId) {
@@ -1322,7 +1323,11 @@ function infoPanel(info) {
   const jump = d ? h('button', { class: 'small', onclick: () => go('photos', {
     at: info.taken.slice(0, 7), ...(info.archived ? { collection: 'archive' } : {}),
   }) }, info.archived ? 'Show in Archive' : 'Show in timeline') : null;
-  return h('div', null,
+  const archive = info.taken ? photoStateButtons(f.id, 'archived', !!info.archived, archived => {
+    info.archived = archived;
+    if (jump) jump.textContent = archived ? 'Show in Archive' : 'Show in timeline';
+  }) : null;
+  const content = h('div', null,
     d ? h('div', { class: 'pv-when' },
       h('b', null, d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })),
       info.dateFrom === 'folder' ? null : h('div', null, d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (info.zone ? ' (UTC' + info.zone + ')' : '')),
@@ -1353,14 +1358,12 @@ function infoPanel(info) {
       info.copies > 1 ? [h('dt', null, 'Copies'), h('dd', null, info.copies + ' files have this content')] : null),
     h('div', { class: 'row', style: 'margin-top:14px;flex-wrap:wrap' },
       h('button', { class: 'small', onclick: () => download(f) }, 'Download'),
-      info.taken ? photoStateButton(f.id, 'archived', !!info.archived, archived => {
-        info.archived = archived;
-        if (jump) jump.textContent = archived ? 'Show in Archive' : 'Show in timeline';
-      }) : null,
+      archive?.details,
       h('button', { class: 'small', onclick: () => chooseAlbum([f.id]).catch(e => toast(friendly(e), 'err')) }, 'Add to album…'),
       h('button', { class: 'small', onclick: () => shareDialog([f], f.name) }, 'Share…'),
       h('button', { class: 'small', onclick: () => showVersions(f) }, 'Versions'),
       jump));
+  return { content, archiveButton: archive?.toolbar };
 }
 
 // ---------- search ----------
@@ -1813,10 +1816,13 @@ async function setPhotoState(ids, field, value) {
   window.dispatchEvent(new Event('hb-photo-state'));
 }
 
-function photoStateButton(id, field, on, changed) {
+function photoStateButtons(id, field, on, changed) {
   const favorite = field === 'favorite';
-  const button = h('button', { type: 'button', class: favorite ? 'pv-btn star-button' : 'small', onclick: async () => {
-    button.disabled = true;
+  const toolbar = h('button', { type: 'button', class: favorite ? 'pv-btn star-button' : 'pv-btn', onclick: toggle });
+  const details = favorite ? null : h('button', { type: 'button', class: 'small', onclick: toggle });
+  async function toggle() {
+    toolbar.disabled = true;
+    if (details) details.disabled = true;
     try {
       await setPhotoState([id], field, !on);
       on = !on;
@@ -1824,17 +1830,25 @@ function photoStateButton(id, field, on, changed) {
       paint();
       toast(favorite ? (on ? 'Added to Favorites' : 'Removed from Favorites') : (on ? 'Moved to Archive' : 'Restored to timeline'));
     } catch (e) { toast(friendly(e), 'err'); }
-    finally { button.disabled = false; }
-  } });
+    finally {
+      toolbar.disabled = false;
+      if (details) details.disabled = false;
+    }
+  }
   function paint() {
     const label = favorite ? (on ? 'Remove from Favorites' : 'Add to Favorites') : (on ? 'Restore to timeline' : 'Move to Archive');
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    if (favorite) button.setAttribute('aria-pressed', String(on));
-    button.replaceChildren(glyph(favorite ? 'star' : 'archive'), favorite ? null : ' ' + label);
+    toolbar.title = label;
+    toolbar.setAttribute('aria-label', label);
+    if (favorite) {
+      toolbar.setAttribute('aria-pressed', String(on));
+      toolbar.replaceChildren(glyph('star'));
+    } else {
+      toolbar.replaceChildren(glyph('archive'), on ? ' Restore' : ' Archive');
+      details.replaceChildren(glyph('archive'), ' ' + label);
+    }
   }
   paint();
-  return button;
+  return { toolbar, details };
 }
 
 // ---------- selecting and sharing ----------

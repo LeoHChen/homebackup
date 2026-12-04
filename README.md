@@ -233,9 +233,9 @@ The dashboard shows:
   here too: upload, new folders, rename, delete.
 - **Photos:** every photo and video on the server as one timeline, newest
   first, whichever backup it is in. **Favorites** includes stars imported from
-  Google Takeout and pictures you star in the viewer. Use **Info → Move to
-  Archive** to take a picture off the timeline. It stays in search and albums.
-  To bring it back, open **Archive** and choose **Restore to timeline**.
+  Google Takeout and pictures you star in the viewer. Choose **Archive** beside
+  the star to take a picture off the timeline. It stays in search and albums.
+  Choose **Restore** in the viewer to bring it back to the timeline.
   Use **Select** in any of these views to edit several pictures at once.
   See [The Photos timeline](#the-photos-timeline).
 - **Albums** groups photos and videos you pick and shows albums from Google
