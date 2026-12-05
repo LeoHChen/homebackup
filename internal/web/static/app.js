@@ -330,7 +330,7 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
-const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, albums: renderAlbums, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
+const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, albums: renderAlbums, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, 'model-usage': renderModelUsage, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
 // What a page set up outside its own elements (observers, window listeners)
@@ -384,7 +384,7 @@ function route(restore) {
   const params = new URLSearchParams(qs || '');
   const fn = routes[name] || renderOverview;
   setMenu(false);
-  const current = name === 'person' ? 'people' : name === 'place' ? 'explore' : routes[name] ? name : 'overview';
+  const current = name === 'model-usage' ? 'search' : name === 'person' ? 'people' : name === 'place' ? 'explore' : routes[name] ? name : 'overview';
   document.querySelectorAll('[data-nav]').forEach(a => {
     const active = a.dataset.nav === current;
     a.classList.toggle('active', active);
@@ -1516,6 +1516,94 @@ async function exportSearchFeedback() {
   } catch (e) { toast(friendly(e), 'err'); }
 }
 
+const modelOperations = {
+  interpret: 'Interpret query', translate: 'Translate query', 'embed-query': 'Embed query',
+  'embed-documents': 'Embed descriptions', describe: 'Describe photo', 'compare-shots': 'Compare photos',
+  categorize: 'Categorize tags', locate: 'Identify place',
+};
+
+function modelTime(ms) {
+  return ms < 1000 ? ms.toLocaleString() + ' ms' : (ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' s';
+}
+
+function modelCallRow(c) {
+  const counts = [];
+  if (c.inputTokens != null) counts.push(c.inputTokens.toLocaleString() + ' input');
+  if (c.outputTokens != null) counts.push(c.outputTokens.toLocaleString() + ' output');
+  if (c.totalTokens != null) counts.push(c.totalTokens.toLocaleString() + ' total tokens');
+  if (c.estimatedInputTokens) counts.push('≈' + c.estimatedInputTokens.toLocaleString() + ' input tokens (estimated)');
+  if (!counts.length) counts.push('Token count unavailable');
+  let reply = c.response;
+  if (reply && (reply.trim().startsWith('{') || reply.trim().startsWith('['))) {
+    try { reply = JSON.stringify(JSON.parse(reply), null, 2); } catch { /* partial or plain text */ }
+  }
+  return h('details', { class: 'model-call' },
+    h('summary', null, h('span', null, modelOperations[c.operation] || c.operation),
+      h('span', { class: c.failure ? 'error' : 'hint' }, c.failure || counts.join(' · '), ' · ', modelTime(c.durationMs))),
+    h('div', { class: 'model-call-body' }, h('p', { class: 'hint' }, c.model, ' · ', new Date(c.at).toLocaleString()),
+      c.failure ? h('p', { class: 'hint' }, counts.join(' · ')) : null,
+      c.tokensPerSecond ? h('p', { class: 'hint' }, c.tokensPerSecond.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' tokens/s') : null,
+      c.firstTokenMs != null ? h('p', { class: 'hint' }, 'First token in ' + modelTime(Math.round(c.firstTokenMs))) : null,
+      c.estimatedInputTokens ? h('p', { class: 'hint' }, 'The embedding server omitted a usable count. This estimate uses one token per four input characters, including the model prefix.') : null,
+      reply ? h('pre', null, reply) : null, c.truncated ? h('small', { class: 'hint' }, 'Response preview ends here.') : null));
+}
+
+function searchModelTrace(batches, details) {
+  const calls = batches.flatMap(b => b.calls);
+  const reported = calls.filter(c => c.totalTokens != null);
+  const tokens = reported.reduce((n, c) => n + c.totalTokens, 0);
+  const estimate = calls.reduce((n, c) => n + (c.estimatedInputTokens || 0), 0);
+  const counts = [calls.length + (calls.length === 1 ? ' call' : ' calls')];
+  if (reported.length) counts.push(tokens.toLocaleString() + ' reported tokens');
+  if (estimate) counts.push('≈' + estimate.toLocaleString() + ' estimated input tokens');
+  details.hidden = false;
+  details.replaceChildren(h('summary', null, 'Model response & tokens', h('span', { class: 'hint' }, counts.join(' · '))),
+    calls.length ? batches.filter(b => b.calls.length).map(b => h('section', null,
+      h('h3', null, b.label), b.calls.map(modelCallRow))) : h('p', { class: 'hint' }, 'This search was answered locally without a model call.'));
+}
+
+async function renderModelUsage(params, main) {
+  const workload = params.get('view') === 'indexing' ? 'indexing' : 'search';
+  const body = h('div');
+  const refresh = h('button', { class: 'small', onclick: () => load().catch(e => toast(friendly(e), 'err')) }, 'Refresh');
+  const tabs = h('nav', { class: 'photo-tabs', 'aria-label': 'Model workload' },
+    ['search', 'indexing'].map(k => h('a', { href: '#/model-usage?view=' + k, 'aria-current': k === workload ? 'page' : null },
+      k === 'search' ? 'Search queries' : 'Photo indexing')));
+  main.replaceChildren(pageHead('Model usage', h('a', { href: '#/search' }, 'Back to search'), refresh), tabs, body);
+  async function load() {
+    refresh.disabled = true;
+    try {
+      const data = await api('GET', '/search/usage');
+      if (!body.isConnected) return;
+      const rows = data.totals.filter(t => t.workload === workload);
+      const calls = data.recent.filter(c => c.workload === workload);
+      const sum = key => rows.reduce((n, t) => n + t[key], 0);
+      const metric = (label, value, note) => h('div', { class: 'card usage-metric' },
+        h('span', { class: 'metric-label' }, label), h('strong', null, value), h('span', { class: 'hint' }, note));
+      body.replaceChildren(
+        h('p', { class: 'hint' }, data.since ? 'HomeBackup activity since ' + new Date(data.since).toLocaleString() : 'Tracking starts with the next model request from HomeBackup.'),
+        h('div', { class: 'usage-metrics' },
+          metric('Model requests', sum('calls').toLocaleString(), sum('failed').toLocaleString() + ' failed'),
+          metric('Reported tokens', sum('reportedCalls') ? sum('totalTokens').toLocaleString() : '—',
+            sum('reportedCalls').toLocaleString() + (sum('reportedCalls') === 1 ? ' request' : ' requests') + ' with a reported total'),
+          metric('Estimated embedding tokens', sum('estimatedInputTokens') ? '≈' + sum('estimatedInputTokens').toLocaleString() : '—', 'For inputs without a usable count')),
+        rows.length ? h('section', null, h('h2', null, 'Usage by operation'),
+          h('div', { class: 'table-scroll usage-table' }, h('table', null,
+            h('thead', null, h('tr', null, ['Operation / model', 'Requests', 'Reported tokens', 'Estimated input', 'Avg. time'].map(t => h('th', { scope: 'col' }, t)))),
+            h('tbody', null, rows.map(t => h('tr', null,
+              h('td', null, modelOperations[t.operation] || t.operation, h('div', { class: 'hint' }, t.model)),
+              h('td', { 'data-label': 'Requests' }, t.calls.toLocaleString()), h('td', { 'data-label': 'Reported tokens' }, t.reportedCalls ? t.totalTokens.toLocaleString() : '—',
+                h('div', { class: 'hint' }, [t.inputCalls ? t.inputTokens.toLocaleString() + ' in' : '', t.outputCalls ? t.outputTokens.toLocaleString() + ' out' : ''].filter(Boolean).join(' · '))),
+              h('td', { 'data-label': 'Estimated input' }, t.estimatedInputTokens ? '≈' + t.estimatedInputTokens.toLocaleString() : '—'),
+              h('td', { 'data-label': 'Avg. time' }, modelTime(Math.round(t.durationMs / t.calls))))))))) : null,
+        h('section', { class: 'card usage-recent' }, h('h2', null, 'Recent responses'),
+          calls.length ? calls.map(modelCallRow) : h('p', { class: 'hint' },
+            workload === 'search' ? 'Run a photo search to see its model calls here.' : 'Responses will appear when the indexer next calls a model.')));
+    } finally { refresh.disabled = false; }
+  }
+  await load();
+}
+
 async function renderSearch(params, main) {
   if (!params.get('q') && (params.get('tag') || params.get('kind'))) return renderTag(params, main);
   const q = (params.get('q') || '').trim();
@@ -1524,7 +1612,7 @@ async function renderSearch(params, main) {
     input, h('button', { type: 'submit', class: 'primary' }, 'Search'));
   const info = h('p', { class: 'hint' });
   const body = h('div');
-  main.replaceChildren(pageHead('Search', h('button', { class: 'small', onclick: exportSearchFeedback }, 'Export feedback')), form, info, body);
+  main.replaceChildren(pageHead('Search', h('a', { href: '#/model-usage', class: 'small' }, 'Model usage'), h('button', { class: 'small', onclick: exportSearchFeedback }, 'Export feedback')), form, info, body);
   if (!q) setTimeout(() => input.focus(), 0);
 
   const st = await api('GET', '/search/status').catch(e => (e.status === 404 ? { enabled: false, old: true } : Promise.reject(e)));
@@ -1559,7 +1647,8 @@ async function renderSearch(params, main) {
   const thinking = h('p', { class: 'thinking hidden' });
   const plan = h('div');
   const results = h('div', null, h('p', { class: 'muted' }, 'Searching…'));
-  body.replaceChildren(thinking, plan, review, results);
+  const tracePanel = h('details', { class: 'search-model-trace', hidden: true });
+  body.replaceChildren(thinking, plan, tracePanel, review, results);
   const again = extra => nav('search', { q, ...(sort ? { sort } : {}), ...extra });
 
   function receiveHidden(rows, readRevision) {
@@ -1783,8 +1872,18 @@ async function renderSearch(params, main) {
   // sentence the model can read, its answer follows and takes over.
   async function run() {
     const current = ++generation;
+    const batches = [];
+    tracePanel.hidden = true;
+    const fetchPass = async plain => {
+      const r = await api('GET', url(plain));
+      if (r.modelCalls && results.isConnected && current === generation) {
+        batches.push({ label: plain ? 'Quick search' : 'Refined search', calls: r.modelCalls });
+        searchModelTrace(batches, tracePanel);
+      }
+      return r;
+    };
     const quickRevision = revision;
-    const quick = await api('GET', url(true));
+    const quick = await fetchPass(true);
     if (!results.isConnected || current !== generation) return;
     drawPlan(quick);
     drawResults(quick, quickRevision);
@@ -1796,10 +1895,10 @@ async function renderSearch(params, main) {
     thinking.classList.remove('hidden');
     try {
       let before = revision;
-      let smart = await api('GET', url(false));
+      let smart = await fetchPass(false);
       if (!results.isConnected || current !== generation) return;
       const apply = async () => {
-        if (before !== revision) { before = revision; smart = await api('GET', url(false)); }
+        if (before !== revision) { before = revision; smart = await fetchPass(false); }
         if (!results.isConnected || current !== generation) return;
         drawPlan(smart);
         drawResults(smart, before);

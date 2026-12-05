@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
 	model TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (a, b)
 );
-` + guessSchema + peopleSchema
+` + guessSchema + peopleSchema + modelUsageSchema
 
 // maxAttempts is how often a file that the model cannot describe is retried.
 const maxAttempts = 3

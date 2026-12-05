@@ -1015,6 +1015,10 @@ paths:
                         mode: { type: string }
                   mode: { type: string, enum: [semantic, keyword, browse, tag], description: "keyword: the model server did not answer, so only words in the descriptions were matched. browse: the request was only about time, place, kind, or camera, and every such picture is listed." }
                   translated: { type: string, description: "The English form of a query asked in another language" }
+                  modelCalls:
+                    type: array
+                    description: Model requests made by this search pass, in order. A local-only search returns an empty list. Cached pages and tag browsing omit this field.
+                    items: { $ref: "#/components/schemas/ModelCall" }
                   canThink: { type: boolean, description: "With plain: the model has not read this request; the same search without plain asks it" }
                   understood:
                     type: object
@@ -1212,6 +1216,41 @@ paths:
                     type: array
                     items: { type: object, properties: { kind: { type: string }, count: { type: integer }, cover: { $ref: "#/components/schemas/File" } } }
         "404": { description: Search is not set up }
+  /search/usage:
+    get:
+      summary: HomeBackup model usage and recent responses
+      description: Totals accumulate from the first recorded request. The most recent 20 responses per workload are available, newest completion first.
+      responses:
+        "200":
+          description: Usage grouped by workload, operation and model
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  since: { type: string, format: date-time, description: First recorded call }
+                  totals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        workload: { type: string, enum: [search, indexing] }
+                        operation: { type: string }
+                        model: { type: string }
+                        calls: { type: integer }
+                        failed: { type: integer }
+                        reportedCalls: { type: integer, description: Calls with a usable total }
+                        inputCalls: { type: integer, description: Calls with a usable input count }
+                        outputCalls: { type: integer, description: Calls with a usable output count }
+                        inputTokens: { type: integer }
+                        outputTokens: { type: integer }
+                        totalTokens: { type: integer, description: Sum of known totals }
+                        estimatedInputTokens: { type: integer, description: Separate sum for successful embeddings with missing or zero usage }
+                        durationMs: { type: integer, description: Sum of elapsed model request times }
+                  recent:
+                    type: array
+                    items: { $ref: "#/components/schemas/ModelCall" }
+        "404": { description: Photo search is disabled }
   /search/status:
     get:
       summary: State of the photo index
@@ -1431,6 +1470,23 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    ModelCall:
+      type: object
+      properties:
+        at: { type: string, format: date-time, description: Start of the request }
+        workload: { type: string, enum: [search, indexing] }
+        operation: { type: string, enum: [interpret, translate, embed-query, describe, embed-documents, compare-shots, categorize, locate] }
+        model: { type: string }
+        durationMs: { type: integer }
+        tokensPerSecond: { type: number, description: Generation speed when supplied by the model server }
+        firstTokenMs: { type: number, description: Time to first token when supplied by the model server }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        totalTokens: { type: integer, description: Provider total or sum of known components }
+        estimatedInputTokens: { type: integer, description: Estimated from the prefixed text for each embedding input with unusable usage }
+        response: { type: string, description: Assistant answer or a short embedding vector preview }
+        truncated: { type: boolean, description: Assistant response exceeded the 4096-byte preview limit }
+        failure: { type: string }
     TimelineItem:
       type: object
       properties:

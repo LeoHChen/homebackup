@@ -468,6 +468,20 @@ add this to `homebackup.json` and restart the server:
 | `apiKey` | Optional, if the model server asks for one. |
 | `workers` | How many pictures are described at once (default 2). More only helps if the model server works on requests in parallel. |
 
+### Model usage
+
+In **Search**, open **Model response & tokens** to inspect the quick search and
+any refined search. Each call shows its model, elapsed time, token counts and
+assistant reply or embedding preview. **Search → Model usage** shows cumulative
+totals by operation and the 20 most recent responses each for search and photo
+indexing. Counts start with the first recorded call and survive server restarts.
+
+Some embedding servers return zero tokens for nonempty input. HomeBackup shows
+a separate estimate of one token per four input characters, rounded up for each
+text and including its model prefix. The reported total uses provider counts.
+The history keeps up to 4 KiB of each assistant reply or six values from the
+first embedding vector.
+
 ### The Photos timeline
 
 With the `search` section in place, **Photos** shows the whole library by
