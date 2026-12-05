@@ -211,11 +211,14 @@ func hitOf(d *doc, score float64) Hit {
 
 // StackOf returns the stack of each of the given items that is in one.
 func (ix *Index) StackOf(ctx context.Context, shas []string) (map[string]StackRef, error) {
+	out := map[string]StackRef{}
+	if len(shas) == 0 {
+		return out, nil
+	}
 	snap, err := ix.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]StackRef{}
 	for _, sha := range shas {
 		if d := snap.bySHA[sha]; d != nil && d.stack != nil {
 			out[sha] = *d.stack

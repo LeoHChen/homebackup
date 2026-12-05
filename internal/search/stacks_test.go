@@ -25,6 +25,20 @@ func lookOf(phase float64) []byte {
 	return l
 }
 
+func TestStackOfEmptySelectionDoesNotReadIndex(t *testing.T) {
+	idx, err := OpenIndex(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stacks, err := idx.StackOf(context.Background(), nil)
+	if err != nil || stacks == nil || len(stacks) != 0 {
+		t.Fatalf("empty selection returned stacks %v, error %v", stacks, err)
+	}
+}
+
 func TestBuildStacks(t *testing.T) {
 	t0 := time.Date(2026, 7, 1, 15, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
