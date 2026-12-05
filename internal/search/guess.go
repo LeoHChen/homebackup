@@ -388,7 +388,7 @@ func (c *Client) Locate(ctx context.Context, jpeg []byte, day time.Time, hints [
 		{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}},
 		{"type": "text", "text": fmt.Sprintf(locatePrompt, known)},
 	}}}
-	content, err := c.chat(ctx, msgs, 200, locateSchema)
+	content, err := c.chat(ctx, "locate", msgs, 200, locateSchema)
 	if err != nil {
 		return PlaceGuess{}, err
 	}

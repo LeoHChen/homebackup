@@ -555,3 +555,34 @@ button.heat-cell:hover, button.heat-cell:focus-visible { outline: 2px solid var(
 .hidden-match { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
 .hidden-match span { flex: 1 1 15rem; overflow-wrap: anywhere; }
 .hidden-match select { max-width: 100%; font-size: 12px; }
+
+.search-model-trace { margin: 0 0 14px; font-size: 14px; }
+.search-model-trace > summary { cursor: pointer; color: var(--accent); }
+.search-model-trace > summary .hint { margin-inline-start: 10px; }
+.search-model-trace section { padding-inline: 12px; border-inline-start: 2px solid var(--line); }
+.search-model-trace h3 { font-size: 14px; margin: 12px 0 4px; }
+.usage-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(185px,100%),1fr)); gap: 12px; margin: 16px 0 24px; }
+.usage-metric { display: grid; gap: 5px; margin: 0; }
+.usage-metric strong { font-size: 26px; font-variant-numeric: tabular-nums; }
+.usage-recent { margin-top: 18px; }
+.model-call { padding: 9px 0; border-top: 1px solid var(--line); }
+.model-call summary { cursor: pointer; }
+.model-call summary .hint, .model-call summary .error { display: inline-block; margin-inline-start: 10px; }
+.model-call-body { padding-inline: 16px; overflow-wrap: anywhere; }
+.model-call pre { color: var(--text); background: var(--subtle); border-radius: 8px; padding: 10px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .model-call summary .hint, .model-call summary .error, .search-model-trace > summary .hint { display: block; margin-inline-start: 1em; }
+}
+@media (max-width: 600px) {
+  .usage-metrics { gap: 7px; }
+  .usage-metric { padding: 10px 14px; grid-template-columns: 1fr auto; align-items: center; }
+  .usage-metric strong { grid-column: 2; grid-row: 1 / 3; font-size: 22px; }
+  .usage-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .usage-table tbody, .usage-table tr { display: block; }
+  .usage-table tr + tr { border-top: 1px solid var(--line); }
+  .usage-table td { display: block; padding: 3px 0; border: 0; }
+  .usage-table td:first-child { padding-top: 10px; font-weight: 600; overflow-wrap: anywhere; }
+  .usage-table td:last-child { padding-bottom: 10px; }
+  .usage-table td[data-label] { text-align: right; }
+  .usage-table td[data-label]::before { content: attr(data-label); float: left; font-size: 13px; color: var(--muted); }
+}

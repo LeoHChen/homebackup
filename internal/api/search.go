@@ -154,9 +154,25 @@ func (s *Server) searchRoutes(mux *http.ServeMux) {
 	h("PUT /api/v1/search/feedback/{id}", s.rateSearch)
 	h("GET /api/v1/search/feedback", s.exportSearchFeedback)
 	h("GET /api/v1/search/status", s.searchStatus)
+	h("GET /api/v1/search/usage", s.modelUsage)
 	h("GET /api/v1/search/explore", s.searchExplore)
 	h("GET /api/v1/stacks/{id}", s.stackMembers)
 	h("GET /api/v1/files/{id}/labels", s.fileLabels)
+}
+
+func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
+	photos := s.photoSearch()
+	if photos == nil {
+		writeError(w, http.StatusNotFound, "not_enabled", "photo search is not set up on this server")
+		return
+	}
+	report, err := photos.Service.Index.ModelUsage(r.Context())
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, report)
 }
 
 // searchStatus serves GET /search/status. It answers on every server, so
@@ -240,7 +256,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "sort must be relevance, newest, or oldest")
 		return
 	}
-	res, err := photos.Service.Search(r.Context(), q.Get("q"), opt)
+	ctx, trace := search.TraceModelCalls(r.Context())
+	res, err := photos.Service.Search(ctx, q.Get("q"), opt)
 	if errors.Is(err, search.ErrEmptyQuery) {
 		writeError(w, http.StatusBadRequest, "bad_request", "q is required")
 		return
@@ -327,7 +344,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		all = append(all, it)
 	}
 	items := s.searchPage(r, all, offset, limit)
-	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "offset": offset, "total": len(all), "hidden": hidden, "understood": understood(res.Plan, res.Mode)}
+	out := map[string]any{"query": q.Get("q"), "mode": res.Mode, "items": items, "offset": offset, "total": len(all), "hidden": hidden, "modelCalls": trace.Calls(), "understood": understood(res.Plan, res.Mode)}
 	if offset < len(all) && len(items) < len(all)-offset {
 		out["page"] = s.pages.keep(q.Get("q"), all)
 	}

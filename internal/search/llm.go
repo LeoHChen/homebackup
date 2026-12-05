@@ -43,6 +43,7 @@ type Client struct {
 	VisionModel string
 	EmbedModel  string
 	HTTP        *http.Client
+	UsageIndex  *Index // optional persistent model call accounting
 
 	// noEffort is set once the server rejects reasoning_effort.
 	noEffort atomic.Bool
@@ -119,6 +120,7 @@ type chatMessage struct {
 }
 
 type chatReply struct {
+	modelReplyMeta
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -129,29 +131,35 @@ type chatReply struct {
 // chat sends one request. Reasoning is turned off because these are short
 // factual tasks; servers that do not know the field get a second request
 // without it.
-func (c *Client) chat(ctx context.Context, msgs []chatMessage, maxTokens int, format any) (string, error) {
+func (c *Client) chat(ctx context.Context, operation string, msgs []chatMessage, maxTokens int, format any) (string, error) {
 	body := map[string]any{
 		"model": c.VisionModel, "messages": msgs, "temperature": 0.2, "max_tokens": maxTokens, "stream": false,
 	}
 	if format != nil {
 		body["response_format"] = format
 	}
-	var out chatReply
 	if !c.noEffort.Load() {
 		body["reasoning_effort"] = "none"
-		err := c.post(ctx, "/chat/completions", body, &out)
+		content, err := c.chatAttempt(ctx, operation, body)
 		var se *statusError
-		if errors.As(err, &se) && se.code == http.StatusBadRequest && strings.Contains(se.body, "reasoning") {
-			c.noEffort.Store(true)
-		} else if err != nil {
-			return "", err
+		if !errors.As(err, &se) || se.code != http.StatusBadRequest || !strings.Contains(se.body, "reasoning") {
+			return content, err
 		}
-	}
-	if c.noEffort.Load() {
+		c.noEffort.Store(true)
 		delete(body, "reasoning_effort")
-		if err := c.post(ctx, "/chat/completions", body, &out); err != nil {
-			return "", err
-		}
+	}
+	return c.chatAttempt(ctx, operation, body)
+}
+
+func (c *Client) chatAttempt(ctx context.Context, operation string, body map[string]any) (content string, err error) {
+	call := ModelCall{At: time.Now().UTC(), Operation: operation, Model: c.VisionModel}
+	var out chatReply
+	defer func() {
+		call.Response = content
+		c.recordCall(ctx, call, out.modelReplyMeta, err)
+	}()
+	if err := c.post(ctx, "/chat/completions", body, &out); err != nil {
+		return "", err
 	}
 	if len(out.Choices) == 0 {
 		return "", fmt.Errorf("%w: empty reply", ErrUnavailable)
@@ -192,7 +200,7 @@ func (c *Client) Describe(ctx context.Context, jpeg []byte) (Labels, error) {
 		{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}},
 		{"type": "text", "text": describePrompt},
 	}}}
-	content, err := c.chat(ctx, msgs, 1000, labelsSchema)
+	content, err := c.chat(ctx, "describe", msgs, 1000, labelsSchema)
 	if err != nil {
 		return Labels{}, err
 	}
@@ -287,7 +295,7 @@ func truncate(s string, n int) string {
 func (c *Client) Translate(ctx context.Context, q string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := c.chat(ctx, []chatMessage{{Role: "user", Content: "Translate this photo search query into English. Reply with the translation only, nothing else.\n\n" + q}}, 80, nil)
+	out, err := c.chat(ctx, "translate", []chatMessage{{Role: "user", Content: "Translate this photo search query into English. Reply with the translation only, nothing else.\n\n" + q}}, 80, nil)
 	if err != nil {
 		return "", err
 	}
@@ -319,7 +327,7 @@ func (c *Client) SameShot(ctx context.Context, a, b []byte) (bool, error) {
 			},
 		},
 	}
-	content, err := c.chat(ctx, []chatMessage{{Role: "user", Content: []map[string]any{picture(a), picture(b), {"type": "text", "text": sameShotPrompt}}}}, 20, schema)
+	content, err := c.chat(ctx, "compare-shots", []chatMessage{{Role: "user", Content: []map[string]any{picture(a), picture(b), {"type": "text", "text": sameShotPrompt}}}}, 20, schema)
 	if err != nil {
 		return false, err
 	}
@@ -376,7 +384,7 @@ func (c *Client) Categorize(ctx context.Context, tags []string) (map[string]stri
 			},
 		},
 	}
-	content, err := c.chat(ctx, []chatMessage{{Role: "user", Content: categorizePrompt + strings.Join(tags, "\n")}}, 30*len(tags)+200, schema)
+	content, err := c.chat(ctx, "categorize", []chatMessage{{Role: "user", Content: categorizePrompt + strings.Join(tags, "\n")}}, 30*len(tags)+200, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +420,7 @@ func (c *Client) prefixes() (doc, query string) {
 // EmbedDocs embeds texts to be searched; EmbedQuery embeds a query.
 func (c *Client) EmbedDocs(ctx context.Context, texts []string) ([][]float32, error) {
 	p, _ := c.prefixes()
-	return c.embed(ctx, p, texts)
+	return c.embed(ctx, "embed-documents", p, texts)
 }
 
 // EmbedQueries embeds several search queries at once.
@@ -420,32 +428,36 @@ func (c *Client) EmbedQueries(ctx context.Context, qs []string) ([][]float32, er
 	_, prefix := c.prefixes()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.embed(ctx, prefix, qs)
+	return c.embed(ctx, "embed-query", prefix, qs)
 }
 
 // EmbedQuery embeds one search query.
 func (c *Client) EmbedQuery(ctx context.Context, q string) ([]float32, error) {
 	_, p := c.prefixes()
-	vs, err := c.embed(ctx, p, []string{q})
+	vs, err := c.embed(ctx, "embed-query", p, []string{q})
 	if err != nil {
 		return nil, err
 	}
 	return vs[0], nil
 }
 
-func (c *Client) embed(ctx context.Context, prefix string, texts []string) ([][]float32, error) {
+func (c *Client) embed(ctx context.Context, operation, prefix string, texts []string) (vectors [][]float32, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	call := ModelCall{At: time.Now().UTC(), Operation: operation, Model: c.EmbedModel}
 	in := make([]string, len(texts))
 	for i, t := range texts {
 		in[i] = prefix + t
+		call.Estimated += int64((utf8.RuneCountInString(in[i]) + 3) / 4)
 	}
 	var out struct {
+		modelReplyMeta
 		Data []struct {
 			Index     int       `json:"index"`
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
+	defer func() { c.recordCall(ctx, call, out.modelReplyMeta, err) }()
 	if err := c.post(ctx, "/embeddings", map[string]any{"model": c.EmbedModel, "input": in}, &out); err != nil {
 		return nil, err
 	}
@@ -456,6 +468,15 @@ func (c *Client) embed(ctx context.Context, prefix string, texts []string) ([][]
 	for _, d := range out.Data {
 		if d.Index < 0 || d.Index >= len(vs) || len(d.Embedding) == 0 {
 			return nil, fmt.Errorf("%w: malformed embedding reply", ErrUnavailable)
+		}
+		if d.Index == 0 {
+			dim := len(d.Embedding)
+			preview, _ := json.Marshal(d.Embedding[:min(6, dim)])
+			vectors := "vectors"
+			if len(out.Data) == 1 {
+				vectors = "vector"
+			}
+			call.Response = fmt.Sprintf("%d %s · %d dimensions\nFirst %d values of vector 1: %s", len(out.Data), vectors, dim, min(6, dim), preview)
 		}
 		vs[d.Index] = normalize(d.Embedding)
 	}

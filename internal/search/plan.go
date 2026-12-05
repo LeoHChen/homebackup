@@ -551,7 +551,7 @@ func (c *Client) Understand(ctx context.Context, q string, facts LibraryFacts) (
 		return strings.Join(xs, ", ")
 	}
 	sys := fmt.Sprintf(understandPrompt, facts.Now.Format("Monday, 2006-01-02"), span, list(facts.Tags), list(facts.Cameras), list(facts.Places))
-	content, err := c.chat(ctx, []chatMessage{{Role: "system", Content: sys}, {Role: "user", Content: q}}, 400, planSchema)
+	content, err := c.chat(ctx, "interpret", []chatMessage{{Role: "system", Content: sys}, {Role: "user", Content: q}}, 400, planSchema)
 	if err != nil {
 		return Plan{}, err
 	}

@@ -21,7 +21,7 @@ func openPhotoSearch(ctx context.Context, sc *config.Search, eng *engine.Engine,
 	if err != nil {
 		return nil, fmt.Errorf("open search index: %w", err)
 	}
-	llm := &search.Client{Endpoint: sc.Endpoint, APIKey: sc.APIKey, VisionModel: sc.VisionModel, EmbedModel: sc.EmbedModel}
+	llm := &search.Client{UsageIndex: idx, Endpoint: sc.Endpoint, APIKey: sc.APIKey, VisionModel: sc.VisionModel, EmbedModel: sc.EmbedModel}
 	workers := sc.Workers
 	if workers == 0 {
 		workers = 2

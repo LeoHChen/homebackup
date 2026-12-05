@@ -302,3 +302,30 @@ func TestPhotoIndexLoading(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchModelUsage(t *testing.T) {
+	server, idx := newSearchServer(t)
+	server.photoSearch().Service.LLM.UsageIndex = idx
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+	e := &devEnv{ts: ts, eng: server.Engine}
+	const path = "/api/v1/search/usage"
+	if r, _ := e.req(t, "GET", path, "", nil, nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous model usage: %d", r.StatusCode)
+	}
+	for _, tc := range []struct {
+		q     string
+		calls int
+	}{{"2025", 0}, {"bicycle", 1}} {
+		r, b := e.req(t, "GET", "/api/v1/search?plain=1&q="+tc.q, "admin", nil, nil)
+		trace := decode[struct{ ModelCalls []search.ModelCall }](t, b)
+		if r.StatusCode != http.StatusOK || trace.ModelCalls == nil || len(trace.ModelCalls) != tc.calls {
+			t.Fatalf("trace for %s: %s", tc.q, b)
+		}
+	}
+	r, b := e.req(t, "GET", path, "admin", nil, nil)
+	report := decode[search.UsageReport](t, b)
+	if r.StatusCode != http.StatusOK || r.Header.Get("Cache-Control") != "no-store" || len(report.Recent) != 1 || len(report.Totals) != 1 || report.Totals[0].Failed != 1 || report.Totals[0].Estimated != 0 {
+		t.Fatalf("model usage: %s", b)
+	}
+}
