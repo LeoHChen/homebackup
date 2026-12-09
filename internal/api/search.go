@@ -196,6 +196,9 @@ func (s *Server) searchStatus(w http.ResponseWriter, r *http.Request) {
 		if p.LastError != "" {
 			out["lastError"] = p.LastError
 		}
+		if ix.Pictures != nil {
+			out["picturesLeft"] = ix.PicturesLeft()
+		}
 	}
 	tags, err := photos.Service.Index.TopTags(r.Context(), 40)
 	if err != nil {

@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS pair_verdicts (
 	model TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (a, b)
 );
-` + guessSchema + peopleSchema + modelUsageSchema
+` + guessSchema + peopleSchema + modelUsageSchema + pictureSchema
 
 // maxAttempts is how often a file that the model cannot describe is retried.
 const maxAttempts = 3
@@ -145,6 +145,10 @@ type snapshot struct {
 	// on first use.
 	tagsOnce sync.Once
 	tagCount map[string]int
+	// pmean is the average of the pictures' numbers from the picture model
+	// (see pictures.go), subtracted from every doc.pvec; nil when there are
+	// too few of them.
+	pmean []float32
 }
 
 type snapshotKey struct {
@@ -154,6 +158,7 @@ type snapshotKey struct {
 	files int64 // changes when the Meta of a file is added
 	guess int64 // changes with every round of answers of the model about places
 	pairs int64 // changes with every verdict on a pair of pictures
+	pics  int64 // changes when the picture model has looked at more pictures
 }
 
 type doc struct {
@@ -168,6 +173,11 @@ type doc struct {
 	meta      Meta
 	// stack is the group of similar pictures this one is in, if any.
 	stack *StackRef
+	// pvec is how the picture looks to the picture model (pictures.go), unit
+	// length and centered like vec; nil when it has not looked yet. pmodel
+	// names that model.
+	pvec   []float32
+	pmodel string
 }
 
 // OpenIndex opens (or creates) the index database at path.
@@ -498,13 +508,18 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(indexed_at), 0), COALESCE(SUM(embed_ver), 0),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(same), 0) FROM pair_verdicts),
 		(SELECT COUNT(*) + 1000000 * COALESCE(SUM(ver), 0) FROM file_meta),
-		(SELECT COALESCE(MAX(n), 0) FROM place_guess_rounds) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files, &key.guess); err != nil {
+		(SELECT COALESCE(MAX(n), 0) FROM place_guess_rounds),
+		(SELECT COUNT(*) + 1000000 * COALESCE(MAX(made_at), 0) FROM picture_vectors) FROM media`).Scan(&key.count, &key.last, &key.meta, &key.pairs, &key.files, &key.guess, &key.pics); err != nil {
 		return nil, err
 	}
 	if key == ix.loaded && ix.snap != nil {
 		return ix.snap, nil
 	}
 	metas, err := loadMetas(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	pics, err := pictureVecs(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +542,9 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 		}
 		_ = json.Unmarshal([]byte(tags), &d.labels.Tags)
 		d.vec = decodeVec(blob)
+		if p, ok := pics[d.sha]; ok {
+			d.pvec, d.pmodel = p.vec, p.model
+		}
 		d.lower = strings.ToLower(d.labels.Caption + "\n" + strings.Join(d.labels.Tags, "\n"))
 		d.lowerText = strings.ToLower(d.labels.Text)
 		docs = append(docs, d)
@@ -565,6 +583,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 			}
 		}
 	}
+	snap.pmean = centerPictures(docs)
 	snap.bySHA = make(map[string]*doc, len(docs))
 	for i := range docs {
 		snap.bySHA[docs[i].sha] = &docs[i]
@@ -589,6 +608,47 @@ func commonDim(docs []doc) (dim, n int) {
 		}
 	}
 	return dim, n
+}
+
+// centerPictures subtracts the average of the pictures' numbers from each,
+// as for the captions: pictures share a large common part too. It returns
+// the average, or nil when there are too few pictures for it to mean much;
+// the pictures then take no part in ranking.
+func centerPictures(docs []doc) []float32 {
+	counts := map[int]int{}
+	for i := range docs {
+		if n := len(docs[i].pvec); n > 0 {
+			counts[n]++
+		}
+	}
+	dim, n := 0, 0
+	for d, c := range counts {
+		if c > n {
+			dim, n = d, c
+		}
+	}
+	if n < centerMin {
+		return nil
+	}
+	mean := make([]float32, dim)
+	for i := range docs {
+		if len(docs[i].pvec) == dim {
+			for j, f := range docs[i].pvec {
+				mean[j] += f
+			}
+		}
+	}
+	for j := range mean {
+		mean[j] /= float32(n)
+	}
+	for i := range docs {
+		if len(docs[i].pvec) == dim {
+			docs[i].pvec = center(docs[i].pvec, mean)
+		} else {
+			docs[i].pvec = nil // another model's: not comparable
+		}
+	}
+	return mean
 }
 
 // center subtracts mean from v and scales the result to unit length.

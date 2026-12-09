@@ -35,6 +35,11 @@ func openPhotoSearch(ctx context.Context, sc *config.Search, eng *engine.Engine,
 		ix.Faces = search.NewFaceClient(sc.Faces)
 		log.Info("people", "faceService", sc.Faces)
 	}
+	if sc.Pictures != "" {
+		pc := search.NewPictureClient(sc.Pictures)
+		ix.Pictures, svc.Pictures = pc, pc
+		log.Info("picture search", "pictureService", sc.Pictures)
+	}
 	log.Info("photo search", "endpoint", sc.Endpoint, "vision", sc.VisionModel, "embed", sc.EmbedModel)
 	return &api.Search{Service: svc, Indexer: ix}, nil
 }

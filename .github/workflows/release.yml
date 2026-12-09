@@ -35,6 +35,9 @@ jobs:
             # The optional face service (People), with its own README.
             mkdir -p "build/$name/faces"
             cp tools/faces/faces.py tools/faces/requirements.txt tools/faces/README.md "build/$name/faces/"
+            # The optional picture service (search by how pictures look).
+            mkdir -p "build/$name/pictures"
+            cp tools/pictures/pictures.py tools/pictures/requirements.txt tools/pictures/README.md "build/$name/pictures/"
             case "$os" in
               darwin) cp deploy/macos/com.homebackup.homebackupd.plist "build/$name/" ;;
               linux)  cp deploy/linux/homebackupd.service "build/$name/" ;;

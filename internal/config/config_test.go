@@ -91,11 +91,12 @@ func TestSearchValidation(t *testing.T) {
 		s    *Search
 		want string
 	}{
-		"none":        {nil, ""},
-		"ok":          {ok, ""},
-		"no scheme":   {&Search{Endpoint: "192.168.1.20:1234", VisionModel: "v", EmbedModel: "e"}, "search.endpoint"},
-		"no models":   {&Search{Endpoint: ok.Endpoint, VisionModel: "v"}, "visionModel and embedModel"},
-		"bad workers": {&Search{Endpoint: ok.Endpoint, VisionModel: "v", EmbedModel: "e", Workers: 99}, "search.workers"},
+		"none":         {nil, ""},
+		"ok":           {ok, ""},
+		"no scheme":    {&Search{Endpoint: "192.168.1.20:1234", VisionModel: "v", EmbedModel: "e"}, "search.endpoint"},
+		"no models":    {&Search{Endpoint: ok.Endpoint, VisionModel: "v"}, "visionModel and embedModel"},
+		"bad workers":  {&Search{Endpoint: ok.Endpoint, VisionModel: "v", EmbedModel: "e", Workers: 99}, "search.workers"},
+		"bad pictures": {&Search{Endpoint: ok.Endpoint, VisionModel: "v", EmbedModel: "e", Pictures: "127.0.0.1:8423"}, "search.pictures"},
 	} {
 		cfg := base
 		cfg.Search = tc.s

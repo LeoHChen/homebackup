@@ -75,6 +75,9 @@ type Service struct {
 	// Engine gives the files, for the timeline and for dates that are not in
 	// the files themselves. Optional.
 	Engine *engine.Engine
+	// Pictures embeds requests for searching by how pictures look
+	// (pictures.go). Optional.
+	Pictures *PictureClient
 
 	library     libraryCache
 	collections collectionCache
@@ -408,6 +411,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 			}
 		}
 	}
+	// How the pictures look counts too, when the picture model has seen
+	// enough of them. Without it the captions decide alone.
+	pvs, pmodel := s.pictureQueries(ctx, snap, plan.Queries, qvs != nil)
 
 	type scored struct {
 		Hit
@@ -437,6 +443,9 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 			switch {
 			case qvs != nil && len(d.vec) == len(qvs[k]) && d.model == s.LLM.EmbedModel:
 				sc = dot(qvs[k], d.vec) + bonus
+				if pvs != nil && d.pmodel == pmodel && len(d.pvec) == len(pvs[k]) {
+					sc += pictureWeight * dot(pvs[k], d.pvec)
+				}
 			case described+printed > 0:
 				// No comparable embedding (keyword mode, or described with
 				// another model): rank by words alone, below semantic matches.
@@ -513,6 +522,37 @@ func (s *Service) Search(ctx context.Context, q string, opt Options) (Result, er
 	}
 	res.Hits = hits
 	return res, nil
+}
+
+// pictureTimeout is how long a search waits for the picture service before
+// it answers with the captions alone.
+const pictureTimeout = 10 * time.Second
+
+// pictureQueries turns the requests into the picture model's numbers,
+// centered like the pictures', and returns them with the model's name. It
+// returns nil when they cannot take part: no picture service, too few
+// pictures seen, a search by words alone (semantic is false), or the service
+// not answering in time.
+func (s *Service) pictureQueries(ctx context.Context, snap *snapshot, queries []string, semantic bool) ([][]float32, string) {
+	if s.Pictures == nil || snap.pmean == nil || !semantic || len(queries) == 0 {
+		return nil, ""
+	}
+	pctx, cancel := context.WithTimeout(ctx, pictureTimeout)
+	defer cancel()
+	pvs, model, err := s.Pictures.EmbedTexts(pctx, queries)
+	if err != nil {
+		if s.Log != nil && ctx.Err() == nil {
+			s.Log.Warn("search: cannot ask the picture model, using captions alone", "err", err)
+		}
+		return nil, ""
+	}
+	for i, pv := range pvs {
+		if len(pv) != len(snap.pmean) {
+			return nil, ""
+		}
+		pvs[i] = center(pv, snap.pmean)
+	}
+	return pvs, model
 }
 
 // oncePerStack keeps the first (best) hit of each stack.
