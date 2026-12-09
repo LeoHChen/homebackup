@@ -1268,6 +1268,7 @@ paths:
                   running: { type: boolean }
                   pending: { type: integer, description: "Files the current pass still has to describe" }
                   lastError: { type: string, description: "Why the last pass stopped early, e.g. the model server is off" }
+                  picturesLeft: { type: integer, description: "Pictures the picture service has still to look at; present only when one is set up" }
                   topTags:
                     type: array
                     items: { type: object, properties: { tag: { type: string }, count: { type: integer } } }

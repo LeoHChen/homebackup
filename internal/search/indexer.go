@@ -35,12 +35,17 @@ type Indexer struct {
 	// Faces is the face service, for finding the people in pictures.
 	// Without it that is not done.
 	Faces *FaceClient
+	// Pictures is the picture model service, for searching by how pictures
+	// look (pictures.go). Without it pictures are found by their captions.
+	Pictures *PictureClient
 
-	mu        sync.Mutex
-	cursors   map[string]int64
-	progress  Progress
-	facesLeft int
-	facesAway bool // the face service could not be reached last time
+	mu           sync.Mutex
+	cursors      map[string]int64
+	progress     Progress
+	facesLeft    int
+	facesAway    bool // the face service could not be reached last time
+	picturesLeft int
+	picturesAway bool // the picture service could not be reached last time
 }
 
 // Progress is the indexer's state, for the dashboard.
@@ -105,6 +110,18 @@ func (ix *Indexer) Run(ctx context.Context) {
 			ix.facesAway = errors.Is(err, ErrUnavailable)
 		} else {
 			ix.facesAway = false
+			if n > 0 && left > 0 {
+				wait = time.Second
+			}
+		}
+		// So are the pictures' numbers for searching by how they look.
+		if n, left, err := ix.EmbedPictures(ctx); err != nil && ctx.Err() == nil {
+			if !errors.Is(err, ErrUnavailable) || !ix.picturesAway {
+				ix.Log.Warn("picture search: cannot look at pictures, will retry", "err", err)
+			}
+			ix.picturesAway = errors.Is(err, ErrUnavailable)
+		} else {
+			ix.picturesAway = false
 			if n > 0 && left > 0 {
 				wait = time.Second
 			}

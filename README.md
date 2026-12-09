@@ -100,8 +100,9 @@ cp homebackupd-$V-darwin-arm64/homebackupd ~/homebackup/bin/
 ```
 
 Each archive holds the server, this README, an example configuration, the
-service file for its system, and a `faces` folder with the optional
-[face service](#people).
+service file for its system, a `faces` folder with the optional
+[face service](#people), and a `pictures` folder with the optional
+[picture service](#search-by-how-pictures-look).
 
 If you download with a browser on macOS, Gatekeeper may block the binary.
 Clear the download flag with
@@ -467,6 +468,32 @@ add this to `homebackup.json` and restart the server:
 | `embedModel` | A text embedding model. It makes the descriptions searchable by meaning. |
 | `apiKey` | Optional, if the model server asks for one. |
 | `workers` | How many pictures are described at once (default 2). More only helps if the model server works on requests in parallel. |
+| `pictures` | Optional: the address of the [picture service](#search-by-how-pictures-look), such as `http://127.0.0.1:8423`. |
+
+### Search by how pictures look
+
+A caption holds what the vision model thought worth saying. With the
+optional picture service the server also compares a search with the
+pictures themselves: a picture model (SigLIP 2) turns every photo into a
+list of numbers, and the words of a search into numbers of the same kind.
+How close they are is added to the caption's score, so "view above the
+clouds" also finds the photo whose caption only says "a mountain landscape".
+
+Install the service from the `pictures` folder of the release archive or
+[tools/pictures](tools/pictures/README.md) of the repository (Python and a
+4.5 GB model, best with a GPU), then add its address to the `search`
+section and restart `homebackupd`:
+
+```json
+"search": { "...": "...", "pictures": "http://127.0.0.1:8423" }
+```
+
+The server sends the preview of every described picture to the service in
+the background, newest first, and searches use them once fifty or more are
+done. On 3,000 photos of a real library, with 30 searches judged by a
+vision model, the right photos among the first ten went from 80% to 82%,
+and among the first five from 88% to 91%. Without the service, or while it
+is away, search works from the captions alone.
 
 ### Model usage
 
@@ -895,6 +922,7 @@ internal/          api, catalog (SQLite), engine, store, sources, thumbs, search
 apple/             HomeBackupKit (Swift library), iPhone app, File Provider, Mac app
 deploy/            macOS LaunchAgent, Linux systemd unit
 tools/faces/       optional face service for People (Python)
+tools/pictures/    optional picture service for searching by how pictures look (Python)
 api/openapi.yaml   API specification
 docs/design.md     design document
 docs/releases/     release notes

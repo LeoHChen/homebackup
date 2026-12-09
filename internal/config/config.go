@@ -115,6 +115,10 @@ type Search struct {
 	// "http://127.0.0.1:8421". With it the faces in the pictures are
 	// grouped into people. Optional.
 	Faces string `json:"faces,omitempty"`
+	// Pictures is the address of the picture model service
+	// (tools/pictures), such as "http://127.0.0.1:8423". With it pictures
+	// are also found by how they look, not only by their captions. Optional.
+	Pictures string `json:"pictures,omitempty"`
 }
 
 // TLS configures HTTPS.
@@ -232,6 +236,11 @@ func (c Config) Validate() error {
 		if s.Faces != "" {
 			if u, err := url.Parse(s.Faces); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				errs = append(errs, errors.New("search.faces must be an http(s) URL such as http://127.0.0.1:8421"))
+			}
+		}
+		if s.Pictures != "" {
+			if u, err := url.Parse(s.Pictures); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, errors.New("search.pictures must be an http(s) URL such as http://127.0.0.1:8423"))
 			}
 		}
 		if s.Workers < 0 || s.Workers > 16 {
