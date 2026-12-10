@@ -80,10 +80,16 @@ func runPhotoSearch(ctx context.Context, sc *config.Search, eng *engine.Engine, 
 	for ctx.Err() == nil {
 		photos, err := openPhotoSearch(ctx, sc, eng, thumbGen, log)
 		if err == nil {
-			if _, err = photos.Service.Library(ctx); err == nil && ctx.Err() == nil {
+			if photos.Browser, err = search.NewBrowser(ctx, photos.Service); err == nil && ctx.Err() == nil {
 				publish(photos)
 				log.Info("photo index ready")
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					photos.Browser.Run(ctx)
+				}()
 				photos.Indexer.Run(ctx)
+				<-done
 				return
 			}
 			photos.Service.Index.Close()

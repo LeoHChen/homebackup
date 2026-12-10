@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -14,8 +15,18 @@ import (
 // Search is what the API needs for photo search (see package search).
 type Search struct {
 	Service *search.Service
+	Browser *search.Browser
 	// Indexer reports progress. Optional: nil when another process indexes.
 	Indexer *search.Indexer
+}
+
+// browseLibrary reads the daemon's published view. Standalone users without
+// a refresh worker read the current library directly.
+func (p *Search) browseLibrary(ctx context.Context) (*search.Library, error) {
+	if p.Browser != nil {
+		return p.Browser.Library(), nil
+	}
+	return p.Service.Library(ctx)
 }
 
 func (s *Server) photoSearch() *Search {

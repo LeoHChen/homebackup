@@ -178,7 +178,7 @@ func (c *Catalog) Origins(ctx context.Context) (map[string]*Origin, error) {
 
 // OriginsStamp changes whenever an Origin is added or changed.
 func (c *Catalog) OriginsStamp(ctx context.Context) (int64, error) {
-	var n, last sql.NullInt64
-	err := c.rd.QueryRowContext(ctx, `SELECT COUNT(*), MAX(updated_at) FROM origins`).Scan(&n, &last)
-	return n.Int64 ^ last.Int64, err
+	var revision int64
+	err := c.rd.QueryRowContext(ctx, "SELECT revision FROM origin_revision WHERE id = 1").Scan(&revision)
+	return revision, err
 }

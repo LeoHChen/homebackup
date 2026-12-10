@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"github.com/LeoHChen/homebackup/internal/search"
 	"net/http"
 	"os"
 	"path"
@@ -192,7 +193,15 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// A folder shows fine without stacks, so a failure here is not one.
-		if stacks, err := photos.Service.Index.StackOf(r.Context(), shas); err == nil {
+		var stacks map[string]search.StackRef
+		if len(shas) > 0 {
+			if photos.Browser != nil {
+				stacks = photos.Browser.StackOf(shas)
+			} else {
+				stacks, _ = photos.Service.Index.StackOf(r.Context(), shas)
+			}
+		}
+		if len(stacks) > 0 {
 			for i := range items {
 				if ref, ok := stacks[items[i].SHA256]; ok && !items[i].IsDir {
 					items[i].Stack = stackJSON(&ref)

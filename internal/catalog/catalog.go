@@ -3,11 +3,13 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -69,6 +71,17 @@ CREATE TABLE IF NOT EXISTS origins (
 	favorite    INTEGER NOT NULL DEFAULT 0,
 	updated_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS origin_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+INSERT OR IGNORE INTO origin_revision VALUES (1, 0);
+CREATE TRIGGER IF NOT EXISTS origins_insert AFTER INSERT ON origins BEGIN
+    UPDATE origin_revision SET revision = revision + 1 WHERE id = 1;
+END;
+CREATE TRIGGER IF NOT EXISTS origins_update AFTER UPDATE ON origins BEGIN
+    UPDATE origin_revision SET revision = revision + 1 WHERE id = 1;
+END;
+CREATE TRIGGER IF NOT EXISTS origins_delete AFTER DELETE ON origins BEGIN
+    UPDATE origin_revision SET revision = revision + 1 WHERE id = 1;
+END;
 `
 
 // Catalog wraps the SQLite database.
@@ -421,7 +434,22 @@ func (c *Catalog) LiveFilesUnder(ctx context.Context, source, dir string) ([]Fil
 // LiveFiles returns every live file (not folders) of every source, ordered
 // by source and path.
 func (c *Catalog) LiveFiles(ctx context.Context) ([]File, error) {
-	return c.queryFiles(ctx, `SELECT `+fileCols+` FROM files WHERE deleted_at IS NULL AND is_dir = 0 ORDER BY source, path`)
+	// Read the whole table in storage order. Following the path index for
+	// every row turns this into random reads on a spinning backup disk.
+	files, err := c.queryFiles(ctx, `SELECT `+fileCols+` FROM files NOT INDEXED WHERE deleted_at IS NULL AND is_dir = 0`)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(files, func(a, b File) int {
+		if n := strings.Compare(a.Source, b.Source); n != 0 {
+			return n
+		}
+		if n := strings.Compare(a.Path, b.Path); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return files, nil
 }
 
 // LiveSiblings returns the live files in the same folder as p that have the
