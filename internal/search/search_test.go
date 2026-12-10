@@ -46,6 +46,11 @@ type fakeModels struct {
 	// common is added to every embedding dimension, like the shared
 	// component real caption embeddings have.
 	common float32
+	// hold, when it holds a channel, keeps every chat request waiting until
+	// the channel is closed or the request ends: a model server taking its
+	// time. held counts the requests it kept.
+	hold atomic.Value
+	held atomic.Int64
 }
 
 var colorWords = map[string]string{
@@ -60,6 +65,14 @@ func (f *fakeModels) handler() http.Handler {
 		if f.down.Load() {
 			http.Error(w, "loading", http.StatusServiceUnavailable)
 			return
+		}
+		if hold, ok := f.hold.Load().(chan struct{}); ok {
+			f.held.Add(1)
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		var req struct {
 			Effort   *string `json:"reasoning_effort"`

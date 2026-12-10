@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakePictures is a picture model service. It sees a picture by the colour in
@@ -214,6 +215,51 @@ func TestPicturesWaitForTheService(t *testing.T) {
 	}
 	if done, _ := e.idx.picturesDone(ctx); len(done) != 2 || done[e.allSHA(t)[0]] != "pictures-test-2" {
 		t.Errorf("after the new model: %v", done)
+	}
+}
+
+// The picture service does not wait for a pass to end: while the model
+// server takes its time over a new file, the pictures already described are
+// sent.
+func TestPicturesDoNotWaitForThePass(t *testing.T) {
+	e := newEnv(t)
+	fp := e.withPictures(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.put(t, "a.png", pngOf(red, 0))
+	e.put(t, "b.png", pngOf(green, 0))
+	if _, err := e.ix.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	defer close(hold)
+	e.fake.hold.Store(hold)
+	e.put(t, "c.png", pngOf(blue, 0))
+
+	stopped := make(chan struct{})
+	go func() {
+		e.ix.Run(ctx)
+		close(stopped)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.fake.held.Load() == 0 || fp.embeds.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("while a pass waits on the model server: %d requests held, %d pictures sent", e.fake.held.Load(), fp.embeds.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !e.ix.Progress().Running {
+		t.Error("the pass should still be describing")
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not stop")
+	}
+	// c.png is not described yet, so it is not sent either.
+	if done, _ := e.idx.picturesDone(context.Background()); len(done) != 2 {
+		t.Errorf("%d pictures done, want 2", len(done))
 	}
 }
 

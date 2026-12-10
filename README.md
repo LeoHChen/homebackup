@@ -490,7 +490,8 @@ section and restart `homebackupd`:
 
 The server sends the preview of every described picture to the service in
 the background, newest first, and searches use them once fifty or more are
-done. On 3,000 photos of a real library, with 30 searches judged by a
+done. This runs alongside the describing, so a long first pass does not hold
+it up. On 3,000 photos of a real library, with 30 searches judged by a
 vision model, the right photos among the first ten went from 80% to 82%,
 and among the first five from 88% to 91%. Without the service, or while it
 is away, search works from the captions alone.
@@ -624,7 +625,7 @@ instructions. Then add its address to the `search` section and restart
 ```
 
 The server then sends every photo's preview to the service, in the
-background, newest first. On an Apple M4 that is about ten pictures a
+background, newest first, alongside the describing. On an Apple M4 that is about ten pictures a
 second. Screenshots and documents are left out.
 
 **People** in the dashboard shows who was found:
