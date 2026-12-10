@@ -30,7 +30,7 @@ func newSearchEnv(t *testing.T) (*devEnv, *search.Index) {
 	return &devEnv{ts: ts, eng: s.Engine}, idx
 }
 
-func newSearchServer(t *testing.T) (*Server, *search.Index) {
+func newSearchServer(t testing.TB) (*Server, *search.Index) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {

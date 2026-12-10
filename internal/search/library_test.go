@@ -169,3 +169,39 @@ func TestMetaIsReadWithoutTheModel(t *testing.T) {
 		t.Errorf("versions = %v", vers)
 	}
 }
+
+func TestBrowserPublishesCompletedRefresh(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	b, err := NewBrowser(ctx, e.svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	f := catalog.File{Source: "iphone", SourceItemID: "one", SHA256: "one", Path: "one.jpg", Modified: now}
+	if _, err := e.eng.Catalog.PutFile(ctx, f, "", now); err != nil {
+		t.Fatal(err)
+	}
+	old := b.Collections()
+	if err := b.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if old.Timeline.Pictures != 0 || b.Collections().Timeline.Pictures != 1 {
+		t.Fatal("refresh changed the old view or missed the new file")
+	}
+	favorite := catalog.Origin{SHA256: f.SHA256, Favorite: true}
+	if err := e.eng.Catalog.PutOrigin(ctx, favorite, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b.Collections().Favorites.Pictures != 1 {
+		t.Fatal("origin-only update was lost")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := b.refresh(cancelled); err == nil || b.Collections().Favorites.Pictures != 1 {
+		t.Fatal("failed refresh must retain the published view")
+	}
+}

@@ -353,13 +353,21 @@ function thumbURL(id, size) { return API + '/files/' + encodeURIComponent(id) + 
 async function start() {
   $('#signin').classList.add('hidden');
   $('#shell').classList.remove('hidden');
-  await loadHealth();
-  try { status = await api('GET', '/status'); } catch (e) { if (e.status === 401) return; }
+  const metadata = Promise.all([loadHealth(), api('GET', '/status').catch(() => null)]);
   await mediaSession();
-  if (!mediaTimer) mediaTimer = setInterval(() => { if (session.token) mediaSession(); }, 6 * 3600 * 1000); // it lasts a day
+  if (!session.token) return;
+  if (!mediaTimer) mediaTimer = setInterval(() => { if (session.token) mediaSession(); }, 6 * 3600 * 1000);
+  // The timeline only needs the media session. Server and disk statistics
+  // populate the sidebar independently of the first visible month.
+  const initialHash = location.hash;
+  const openedPhotos = initialHash.split('?')[0] === '#/photos';
+  if (openedPhotos) route();
+  const [, currentStatus] = await metadata;
+  if (!session.token) return;
+  status = currentStatus;
   $('#nav-host').textContent = (status && status.hostname) || location.hostname;
   $('#nav-version').textContent = status ? 'homebackupd ' + status.version : '';
-  route();
+  if (!openedPhotos && location.hash === initialHash) route();
 }
 
 function setMenu(open) {

@@ -71,14 +71,20 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) (*search.Librar
 }
 
 func (s *Server) photoTimeline(w http.ResponseWriter, r *http.Request) (*search.PhotoCollections, *search.Timeline) {
-	lib, ok := s.library(w, r)
-	if !ok {
-		return nil, nil
-	}
-	views, err := s.photoSearch().Service.Collections(r.Context(), lib)
-	if err != nil {
-		s.internalError(w, err)
-		return nil, nil
+	var views *search.PhotoCollections
+	if photos := s.photoSearch(); photos != nil && photos.Browser != nil {
+		views = photos.Browser.Collections()
+	} else {
+		lib, ok := s.library(w, r)
+		if !ok {
+			return nil, nil
+		}
+		var err error
+		views, err = s.photoSearch().Service.Collections(r.Context(), lib)
+		if err != nil {
+			s.internalError(w, err)
+			return nil, nil
+		}
 	}
 	switch r.URL.Query().Get("collection") {
 	case "", "timeline":
@@ -169,6 +175,12 @@ func (s *Server) setPhotoState(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, err)
 		return
 	}
+	if b := s.photoSearch().Browser; b != nil {
+		if err := b.ReloadCollections(r.Context()); err != nil {
+			s.internalError(w, err)
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -249,7 +261,7 @@ func (s *Server) fileInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	ix := photos.Service.Index
 	var m *search.Meta
-	if lib, err := photos.Service.Library(r.Context()); err != nil {
+	if lib, err := photos.browseLibrary(r.Context()); err != nil {
 		s.internalError(w, err)
 		return
 	} else if lib != nil {

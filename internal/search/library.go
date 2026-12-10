@@ -143,11 +143,13 @@ func (l *Timeline) Tiles() int {
 }
 
 type libraryCache struct {
-	mu      sync.Mutex
-	seq     int64
-	origins int64
-	snap    *snapshot
-	lib     *Library
+	mu            sync.Mutex
+	seq           int64
+	origins       int64
+	snap          *snapshot
+	lib           *Library
+	files         []catalog.File
+	sourceOrigins map[string]*catalog.Origin
 }
 
 // Library returns the current library. It is rebuilt when files or the
@@ -167,6 +169,9 @@ func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, err
 	if s.Engine == nil {
 		return nil, nil
 	}
+	c := &s.library
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	seq, err := s.Engine.Catalog.LatestSeq(ctx)
 	if err != nil {
 		return nil, err
@@ -175,19 +180,22 @@ func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, err
 	if err != nil {
 		return nil, err
 	}
-	c := &s.library
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.lib != nil && c.seq == seq && c.snap == snap && c.origins == stamp {
 		return c.lib, nil
 	}
-	origins, err := s.Engine.Catalog.Origins(ctx)
-	if err != nil {
-		return nil, err
+	origins := c.sourceOrigins
+	if c.lib == nil || stamp != c.origins {
+		origins, err = s.Engine.Catalog.Origins(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
-	files, err := s.Engine.Catalog.LiveFiles(ctx)
-	if err != nil {
-		return nil, err
+	files := c.files
+	if c.lib == nil || seq != c.seq {
+		files, err = s.Engine.Catalog.LiveFiles(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	infos, err := s.Engine.Sources(ctx)
 	if err != nil {
@@ -198,6 +206,7 @@ func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, err
 		types[in.ID] = in.Type
 	}
 	c.lib, c.seq, c.snap, c.origins = buildLibrary(files, types, snap, origins, s.places.of), seq, snap, stamp
+	c.files, c.sourceOrigins = files, origins
 	return c.lib, nil
 }
 
