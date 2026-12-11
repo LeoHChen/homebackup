@@ -82,6 +82,9 @@ type NameCount struct {
 
 // Summary returns the library in numbers.
 func (s *Service) Summary(ctx context.Context) (*Summary, error) {
+	if v := s.Index.browsing(ctx); v != nil && v.owner.service == s {
+		return v.summary(), nil
+	}
 	snap, err := s.Index.snapshot(ctx)
 	if err != nil {
 		return nil, err

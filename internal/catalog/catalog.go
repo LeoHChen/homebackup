@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, keeps builds cgo-free
 )
@@ -346,53 +345,61 @@ type Entry struct {
 // ("" is the source root). Directories come first, then files, by name.
 func (c *Catalog) ListDir(ctx context.Context, source, dir string) ([]Entry, error) {
 	dir = strings.Trim(dir, "/")
-	// Sub-directories: distinct next path segment of live files below dir.
+	// List both implied and explicit folders from the same committed catalog.
+	tx, err := c.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	prefix := ""
 	if dir != "" {
 		prefix = dir + "/"
 	}
-	// SQLite substr counts characters, not bytes.
-	start := utf8.RuneCountInString(prefix) + 1
-	// '/' is 0x2F and '0' is 0x30, so [prefix, prefix-with-'/'→'0') bounds all descendants.
-	rows, err := c.rd.QueryContext(ctx, `
-		SELECT DISTINCT substr(substr(path, ?), 1, instr(substr(path, ?), '/') - 1) AS name
-		FROM files
-		WHERE source = ? AND deleted_at IS NULL AND path >= ? AND path < ?
-		  AND instr(substr(path, ?), '/') > 0
-		ORDER BY name`,
-		start, start, source, prefix, upperBound(prefix), start)
-	if err != nil {
-		return nil, err
-	}
-	var out []Entry
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
+	// Seek from one child to the next in the live (source, dir) index.
+	// A folder with a million descendants costs at most two seeks: one for
+	// its own dir value, another to skip the entire child/ prefix.
+	const seek = `SELECT dir FROM files INDEXED BY files_dir WHERE source = ? AND deleted_at IS NULL AND dir `
+	bound, op := prefix, ">="
+	if prefix == "" {
+		op = ">"
+	} // root files are read by the equality query below
+	children := make(map[string]*File)
+	for {
+		var next string
+		err := tx.QueryRowContext(ctx, seek+op+" ? ORDER BY dir LIMIT 1", source, bound).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, Entry{Name: name, IsDir: true})
+		rest, ok := strings.CutPrefix(next, prefix)
+		if !ok {
+			break
+		}
+		name, _, nested := strings.Cut(rest, "/")
+		children[name] = nil
+		if nested {
+			bound, op = upperBound(prefix+name+"/"), ">="
+		} else {
+			// "a!" sorts between "a" and "a/"; visit those siblings too.
+			bound, op = next, ">"
+		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	rows, err = c.rd.QueryContext(ctx, `SELECT `+fileCols+` FROM files
-		WHERE source = ? AND dir = ? AND deleted_at IS NULL ORDER BY path`, source, dir)
+	rows, err := tx.QueryContext(ctx, `SELECT `+fileCols+` FROM files INDEXED BY files_dir
+        WHERE source = ? AND dir = ? AND deleted_at IS NULL ORDER BY path`, source, dir)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var files []Entry
-	folders := map[string]*File{}
 	for rows.Next() {
 		f, err := scanFile(rows)
 		if err != nil {
 			return nil, err
 		}
 		if f.IsDir {
-			folders[f.Name()] = &f
+			children[f.Name()] = &f
 			continue
 		}
 		files = append(files, Entry{Name: f.Name(), File: &f})
@@ -400,14 +407,8 @@ func (c *Catalog) ListDir(ctx context.Context, source, dir string) ([]Entry, err
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Merge explicit folder rows (which have IDs) with derived directories.
-	for i := range out {
-		if f, ok := folders[out[i].Name]; ok {
-			out[i].File = f
-			delete(folders, out[i].Name)
-		}
-	}
-	for name, f := range folders {
+	out := make([]Entry, 0, len(children)+len(files))
+	for name, f := range children {
 		out = append(out, Entry{Name: name, IsDir: true, File: f})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

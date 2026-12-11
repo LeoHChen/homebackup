@@ -10,13 +10,17 @@ import (
 // Browser serves the last complete photo library while imports and indexing
 // continue. A burst of readers requests at most one background refresh.
 type Browser struct {
-	service *Service
-	publish sync.Mutex // serialize collection edits with publication of a new library
-	current atomic.Pointer[browseView]
-	demand  chan struct{}
+	service      *Service
+	publish      sync.Mutex // serialize collection edits with publication of a new library
+	current      atomic.Pointer[browseView]
+	demand       chan struct{}
+	peopleDemand atomic.Bool
 }
 
 type browseView struct {
+	owner       *Browser
+	snap        *snapshot
+	summary     func() *Summary
 	library     *Library
 	collections *PhotoCollections
 	stacks      map[string]*StackRef
@@ -44,7 +48,7 @@ func (b *Browser) refresh(ctx context.Context) error {
 	if old := b.current.Load(); old != nil && old.library == lib {
 		return b.reloadCollections(ctx, old)
 	}
-	v := &browseView{library: lib, stacks: make(map[string]*StackRef)}
+	v := &browseView{owner: b, snap: snap, library: lib, summary: sync.OnceValue(func() *Summary { return lib.summary(snap) }), stacks: make(map[string]*StackRef)}
 	for _, members := range snap.stacks {
 		for _, d := range members {
 			v.stacks[d.sha] = d.stack
@@ -84,6 +88,23 @@ func (b *Browser) view() *browseView {
 	return b.current.Load()
 }
 
+// ReadContext pins the library and its matching AI snapshot for a dashboard
+// GET. Indexers and owner mutations continue to use the current database.
+func (b *Browser) ReadContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, b.service.Index, b.view())
+}
+
+func (ix *Index) browsing(ctx context.Context) *browseView {
+	v, _ := ctx.Value(ix).(*browseView)
+	return v
+}
+
+func (b *Browser) refreshPeople(ctx context.Context) {
+	if _, err := b.service.Index.People(ctx); err != nil && ctx.Err() == nil {
+		b.service.Log.Warn("could not refresh people for browsing", "err", err)
+	}
+}
+
 func (b *Browser) Library() *Library { return b.view().library }
 
 func (b *Browser) StackOf(shas []string) map[string]StackRef {
@@ -100,6 +121,7 @@ func (b *Browser) StackOf(shas []string) map[string]StackRef {
 // Run spaces checks from the end of the previous build, even under load.
 // Discard accumulated demand before the check. Idle browsers do no polling.
 func (b *Browser) Run(ctx context.Context) {
+	b.refreshPeople(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -113,6 +135,9 @@ func (b *Browser) Run(ctx context.Context) {
 		}
 		if err := b.refresh(ctx); err != nil && ctx.Err() == nil {
 			b.service.Log.Warn("could not refresh photo browser", "err", err)
+		}
+		if b.peopleDemand.Swap(false) && ctx.Err() == nil {
+			b.refreshPeople(ctx)
 		}
 	}
 }

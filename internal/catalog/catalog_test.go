@@ -73,13 +73,15 @@ func TestListDir(t *testing.T) {
 	put(t, c, "4", "docs0/c.txt", "x", "") // must not leak into "docs"
 	put(t, c, "5", "图片/d.jpg", "x", "")
 	put(t, c, "6", "图片/子/e.jpg", "x", "")
+	put(t, c, "8", "docs!/nested/leaf.txt", "x", "")
+	put(t, c, "9", "docs./leaf.txt", "x", "")
 	gone := put(t, c, "7", "old/z.txt", "x", "")
 	if err := c.MarkDeleted(ctx, gone.ID, "/trash/z", t0); err != nil {
 		t.Fatal(err)
 	}
 
 	for dir, want := range map[string][]string{
-		"":     {"docs/", "docs0/", "图片/", "top.txt"},
+		"":     {"docs/", "docs!/", "docs./", "docs0/", "图片/", "top.txt"},
 		"docs": {"sub/", "a.txt"},
 		"图片":   {"子/", "d.jpg"},
 		"old":  nil,

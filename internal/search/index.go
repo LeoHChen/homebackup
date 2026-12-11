@@ -124,7 +124,8 @@ type Index struct {
 
 // snapshot is the in-memory form of the index used for ranking.
 type snapshot struct {
-	docs []doc
+	stats Stats
+	docs  []doc
 	// mean is the average embedding, which has been subtracted from every
 	// doc.vec; nil when there are too few items for that to be meaningful.
 	mean []float32
@@ -478,6 +479,9 @@ type Stats struct {
 
 // Stats returns how much is in the index.
 func (ix *Index) Stats(ctx context.Context) (Stats, error) {
+	if v := ix.browsing(ctx); v != nil {
+		return v.snap.stats, nil
+	}
 	var s Stats
 	err := ix.rd.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN error = '' THEN 1 END), COUNT(CASE WHEN error <> '' THEN 1 END) FROM media`).
 		Scan(&s.Indexed, &s.Failed)
@@ -496,6 +500,9 @@ const centerMin = 50
 // embedding removes that component: unrelated items then score around 0
 // and real matches stand out.
 func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
+	if v := ix.browsing(ctx); v != nil {
+		return v.snap, nil
+	}
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	// Read the cache key and its data from the same committed snapshot.
@@ -563,7 +570,7 @@ func (ix *Index) snapshot(ctx context.Context) (*snapshot, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	snap := &snapshot{docs: docs, metas: metas, guesses: guesses}
+	snap := &snapshot{docs: docs, metas: metas, guesses: guesses, stats: Stats{Indexed: int64(len(docs)), Failed: key.count - int64(len(docs))}}
 	if dim, n := commonDim(docs); n >= centerMin {
 		mean := make([]float32, dim)
 		for _, d := range docs {

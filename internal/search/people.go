@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -153,14 +154,21 @@ func (p *People) Named(name string) *Person {
 }
 
 type peopleCache struct {
-	mu     sync.Mutex
-	round  int64
-	people *People
+	published atomic.Pointer[People]
+	mu        sync.Mutex
+	round     int64
+	people    *People
 }
 
 // People returns the current faces and people.
 func (ix *Index) People(ctx context.Context) (*People, error) {
 	c := &ix.people
+	if v := ix.browsing(ctx); v != nil {
+		v.owner.peopleDemand.Store(true)
+		if p := c.published.Load(); p != nil {
+			return p, nil
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tx, err := ix.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -173,6 +181,7 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 		return nil, err
 	}
 	if c.people != nil && c.round == round {
+		c.published.Store(c.people)
 		return c.people, nil
 	}
 	p := &People{byID: map[int64]*Person{}, bySHA: map[string][]*Face{}, byFace: map[int64]*Face{}, denied: map[[2]int64]bool{}}
@@ -197,7 +206,7 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT id, sha256, x, y, w, h, score, px, eyes, person, fixed FROM faces ORDER BY sha256, x`)
+	rows, err = tx.QueryContext(ctx, `SELECT id, sha256, x, y, w, h, score, px, eyes, person, fixed FROM faces NOT INDEXED ORDER BY sha256, x, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +259,7 @@ func (ix *Index) People(ctx context.Context) (*People, error) {
 		return a.ID < b.ID
 	})
 	c.people, c.round = p, round
+	c.published.Store(p)
 	return p, nil
 }
 
@@ -865,7 +875,15 @@ func (ix *Index) change(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err := publishPeople(ctx, tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// A previously started reader must finish publishing before the
+	// completed owner edit invalidates its view.
+	ix.people.mu.Lock()
+	ix.people.published.Store(nil)
+	ix.people.mu.Unlock()
+	return nil
 }
 
 // NamePerson gives a person a name. When another person has that name

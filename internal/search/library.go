@@ -93,10 +93,12 @@ type Library struct {
 	// list starting with the place that has the most.
 	Countries, Regions, Towns []*PlaceGroup
 
-	groups  map[string]*PlaceGroup
-	located []geoPoint // the pictures that record where they were taken, newest first
-	bySHA   map[string]*Item
-	byID    map[int64]*Item
+	mapBounds               *Box
+	nearbyCount, modelCount int
+	groups                  map[string]*PlaceGroup
+	located                 []geoPoint // the pictures that record where they were taken, newest first
+	bySHA                   map[string]*Item
+	byID                    map[int64]*Item
 }
 
 // Timeline indexes one collection by month in display order.
@@ -166,6 +168,9 @@ func (s *Service) Library(ctx context.Context) (*Library, error) {
 }
 
 func (s *Service) libraryFor(ctx context.Context, snap *snapshot) (*Library, error) {
+	if v := s.Index.browsing(ctx); v != nil && v.owner.service == s && v.snap == snap {
+		return v.library, nil
+	}
 	if s.Engine == nil {
 		return nil, nil
 	}

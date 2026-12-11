@@ -40,10 +40,14 @@ func (s *Server) photoSearch() *Search {
 // finishes. When search is disabled, each endpoint keeps its usual response.
 func (s *Server) withPhotoIndex(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.Search != nil && s.Search() == nil {
+		photos := s.photoSearch()
+		if s.Search != nil && photos == nil {
 			w.Header().Set("Retry-After", "5")
 			writeError(w, http.StatusServiceUnavailable, "busy", "the photo index is loading; try again in a moment")
 			return
+		}
+		if photos != nil && photos.Browser != nil && r.Method == http.MethodGet {
+			r = r.WithContext(photos.Browser.ReadContext(r.Context()))
 		}
 		next(w, r)
 	}
