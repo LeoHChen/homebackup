@@ -538,6 +538,12 @@ paths:
                   regions: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
                   towns: { type: array, items: { $ref: "#/components/schemas/PlaceGroup" } }
                   townCount: { type: integer, description: "How many towns there are in all" }
+                  bounds:
+                    type: array
+                    minItems: 4
+                    maxItems: 4
+                    items: { type: number }
+                    description: "West, south, east, north of all located map tiles. Omitted when there are none."
                   tiles:
                     type: object
                     description: The tile server for the map's background, when one is configured ("map" in the configuration).

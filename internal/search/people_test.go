@@ -354,3 +354,32 @@ func TestPeopleInOnePictureStayApart(t *testing.T) {
 		t.Errorf("suggestions = %+v", got)
 	}
 }
+
+func TestBrowsePeopleReflectsOwnerEdit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	m := newFaceMaker()
+	for i := range 6 {
+		e.faces(t, fmt.Sprintf("photo%d", i), m.face("a"))
+	}
+	if _, _, err := e.idx.GroupFaces(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBrowser(ctx, e.svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := b.ReadContext(ctx)
+	before, err := e.idx.People(read)
+	if err != nil || len(before.Persons) != 1 {
+		t.Fatalf("initial people = %v, %v", before, err)
+	}
+	id := before.Persons[0].ID
+	if _, err := e.idx.NamePerson(ctx, id, "Anna"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.idx.People(read)
+	if err != nil || after.Person(id).Name != "Anna" || before.Person(id).Name != "" {
+		t.Fatal("owner edit did not publish a new people view")
+	}
+}

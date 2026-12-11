@@ -132,6 +132,22 @@ func (l *Library) place(where func(*Meta) *places.Place) {
 		if it.Meta == nil || !it.Meta.HasGPS {
 			continue
 		}
+		switch it.PlaceFrom {
+		case PlaceFromNearby:
+			l.nearbyCount++
+		case PlaceFromModel:
+			l.modelCount++
+		}
+		if it.Tile {
+			lat, lon := it.Meta.Lat, it.Meta.Lon
+			if l.mapBounds == nil {
+				l.mapBounds = &Box{lon, lat, lon, lat}
+			} else {
+				b := l.mapBounds
+				b.West, b.East = math.Min(b.West, lon), math.Max(b.East, lon)
+				b.South, b.North = math.Min(b.South, lat), math.Max(b.North, lat)
+			}
+		}
 		x, y := mercator(it.Meta.Lat, it.Meta.Lon)
 		l.located = append(l.located, geoPoint{x, y, it})
 		p := where(it.Meta)
@@ -176,15 +192,15 @@ func (l *Library) Located() int { return len(l.located) }
 // Guessed is how many of them have it from the pictures around them or
 // from the model, rather than from the file.
 func (l *Library) Guessed() (nearby, model int) {
-	for _, pt := range l.located {
-		switch pt.it.PlaceFrom {
-		case PlaceFromNearby:
-			nearby++
-		case PlaceFromModel:
-			model++
-		}
+	return l.nearbyCount, l.modelCount
+}
+
+// MapBounds covers exactly the located stack tiles the map can display.
+func (l *Library) MapBounds() (Box, bool) {
+	if l.mapBounds == nil {
+		return Box{}, false
 	}
-	return nearby, model
+	return *l.mapBounds, true
 }
 
 // Group returns the place group with the given key, or nil.

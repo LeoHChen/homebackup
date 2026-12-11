@@ -20,6 +20,12 @@ func TestPublishedTimelineDuringIndexChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := idx.SetMeta(ctx, f.SHA256, search.Meta{HasGPS: true, Lat: 35, Lon: 135}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.People(ctx); err != nil {
+		t.Fatal(err)
+	}
 	photos := s.photoSearch()
 	photos.Browser, err = search.NewBrowser(ctx, photos.Service)
 	if err != nil {
@@ -43,6 +49,12 @@ func TestPublishedTimelineDuringIndexChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ path, want string }{
+		{"/api/v1/places", `"bounds":[135,35,135,35]`},
+		{"/api/v1/map?zoom=2", `"clusters":[{`},
+		{"/api/v1/people", `"people":[]`},
+		{"/api/v1/summary", `"pictures":1`},
+		{"/api/v1/search/status", `"enabled":true`},
+		{"/api/v1/albums", `"albums":[]`},
 		{"/api/v1/timeline", `"total":0`},
 		{"/api/v1/timeline?collection=archive", `"total":1`},
 		{"/api/v1/timeline/" + f.Modified.Format("2006-01") + "?collection=archive", fmt.Sprintf(`"id":"%d"`, f.ID)},

@@ -330,6 +330,12 @@ $('#token-form').addEventListener('submit', async e => {
 
 // ---------- shell + router ----------
 let status = null; // last /status
+let statusRequest = null;
+function dashboardStatus() {
+  if (!statusRequest) statusRequest = api('GET', '/status')
+    .then(st => (status = st)).finally(() => { statusRequest = null; });
+  return statusRequest;
+}
 const routes = { overview: renderOverview, files: renderFiles, photos: renderPhotos, albums: renderAlbums, explore: renderExplore, map: renderMap, place: renderPlace, people: renderPeople, person: renderPerson, summary: renderSummary, search: renderSearch, 'model-usage': renderModelUsage, shared: renderShared, devices: renderDevices, activity: renderActivity, settings: renderSettings };
 let liveTimer = null;
 function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
@@ -353,21 +359,16 @@ function thumbURL(id, size) { return API + '/files/' + encodeURIComponent(id) + 
 async function start() {
   $('#signin').classList.add('hidden');
   $('#shell').classList.remove('hidden');
-  const metadata = Promise.all([loadHealth(), api('GET', '/status').catch(() => null)]);
+  loadHealth();
+  const metadata = dashboardStatus().catch(() => null);
   await mediaSession();
   if (!session.token) return;
   if (!mediaTimer) mediaTimer = setInterval(() => { if (session.token) mediaSession(); }, 6 * 3600 * 1000);
-  // The timeline only needs the media session. Server and disk statistics
-  // populate the sidebar independently of the first visible month.
-  const initialHash = location.hash;
-  const openedPhotos = initialHash.split('?')[0] === '#/photos';
-  if (openedPhotos) route();
-  const [, currentStatus] = await metadata;
+  route();
+  const currentStatus = await metadata;
   if (!session.token) return;
-  status = currentStatus;
-  $('#nav-host').textContent = (status && status.hostname) || location.hostname;
-  $('#nav-version').textContent = status ? 'homebackupd ' + status.version : '';
-  if (!openedPhotos && location.hash === initialHash) route();
+  $('#nav-host').textContent = (currentStatus && currentStatus.hostname) || location.hostname;
+  $('#nav-version').textContent = currentStatus ? 'homebackupd ' + currentStatus.version : '';
 }
 
 function setMenu(open) {
@@ -437,7 +438,7 @@ function nav(name, params) {
 // ---------- overview ----------
 async function renderOverview(params, main) {
   const draw = async () => {
-    const [st, devices] = await Promise.all([api('GET', '/status'), api('GET', '/devices').catch(() => null)]);
+    const [st, devices] = await Promise.all([dashboardStatus(), api('GET', '/devices').catch(() => null)]);
     status = st;
     $('#nav-host').textContent = st.hostname || location.hostname;
     $('#nav-version').textContent = 'homebackupd ' + st.version;
@@ -551,8 +552,9 @@ const groupPref = {
 };
 
 // ---------- files ----------
+const fileNameOrder = new Intl.Collator(undefined, { numeric: true });
 async function sourcesList() {
-  if (!status) status = await api('GET', '/status');
+  if (!status) await dashboardStatus();
   return status.sources;
 }
 
@@ -599,7 +601,7 @@ async function renderFiles(params, main) {
     body.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
     if (trash) return loadTrash();
     const r = await api('GET', '/files?source=' + encodeURIComponent(src.id) + '&path=' + encodeURIComponent(path));
-    const items = (r.items || []).sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const items = (r.items || []).sort((a, b) => (Number(!!b.isDir) - Number(!!a.isDir)) || fileNameOrder.compare(a.name, b.name));
     if (!items.length) {
       body.replaceChildren(h('div', { class: 'empty' }, writable ? 'This folder is empty. Drop files here from Finder, or use Upload.' : 'Nothing here yet.'));
       return;
@@ -645,17 +647,40 @@ async function renderFiles(params, main) {
   await load();
 }
 
+// Keep large folders navigable without creating every row and thumbnail at
+// once. The whole sorted file list still backs previews and stack membership.
+function appendFolderPages(container, nodes, host) {
+  let next = nodes.next();
+  const more = h('button', { class: 'small', onclick: append }, 'Show more');
+  function append() {
+    const batch = document.createDocumentFragment();
+    for (let n = 0; !next.done && n < 200; n++) {
+      batch.append(next.value);
+      next = nodes.next();
+    }
+    container.append(batch);
+    if (next.done) more.remove();
+  }
+  host.append(more);
+  append();
+}
+
 function listView(src, items, writable, reload) {
-  return h('table', null,
-    h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', { class: 'num' }, 'Size'), h('th', null, 'Modified'), h('th', null))),
-    h('tbody', null, items.map(f => {
+  const body = h('tbody');
+  const wrap = h('div', null, h('table', null,
+    h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', { class: 'num' }, 'Size'), h('th', null, 'Modified'), h('th', null))), body));
+  function* rows() {
+    for (const f of items) {
       const open = () => f.isDir ? nav('files', { source: src.id, path: f.path }) : preview(f);
-      return h('tr', { class: 'clickable' },
+      yield h('tr', { class: 'clickable' },
         h('td', { onclick: open }, h('div', { class: 'name-cell' }, h('span', { class: 'icon' }, fileIcon(f)), h('span', { class: 'name' }, f.name))),
         h('td', { class: 'num', onclick: open }, f.isDir ? '' : fmtBytes(f.size)),
         h('td', { onclick: open, title: fmtDate(f.modified) }, f.isDir ? '' : fmtAgo(f.modified)),
         h('td', { class: 'actions' }, fileActions(src, f, writable, reload)));
-    })));
+    }
+  }
+  appendFolderPages(body, rows(), wrap);
+  return wrap;
 }
 
 function gridView(src, items, writable, reload, group = true) {
@@ -666,7 +691,9 @@ function gridView(src, items, writable, reload, group = true) {
   else files = files.map(f => ({ ...f, stack: null }));
   const wrap = h('div');
   if (folders.length) wrap.append(h('div', { class: 'chips' }, folders.map(f => h('button', { class: 'small', onclick: () => nav('files', { source: src.id, path: f.path }) }, '📁 ' + f.name))));
-  const grid = h('div', { class: 'grid' }, stackedTiles(files, f => {
+  const grid = h('div', { class: 'grid' });
+  wrap.append(grid);
+  appendFolderPages(grid, stackedTiles(files, f => {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
     const tile = h('div', { class: 'tile', onclick: () => preview(f, { src, writable, reload, siblings: files }) },
       h('div', { class: 'thumb' }, img || fileIcon(f)),
@@ -674,8 +701,7 @@ function gridView(src, items, writable, reload, group = true) {
     if (img) lazyThumb(img, f.id, 'small');
     tile._file = f;
     return tile;
-  }));
-  wrap.append(grid);
+  }), wrap);
   return wrap;
 }
 
@@ -871,12 +897,12 @@ async function renderPhotoFolders(params, main) {
     return;
   }
   if (folders.length) body.append(h('div', { class: 'chips' }, folders.map(f => h('button', { onclick: () => nav('photos', { source: src.id, path: f.path }) }, f.name))));
-  if (media.length) body.append(h('div', { class: 'grid' }, stackedTiles(media, f => {
+  if (media.length) body.append(h('div', { class: 'grid' }, Array.from(stackedTiles(media, f => {
     const img = f.media ? h('img', { alt: f.name, loading: 'lazy' }) : null;
     const tile = h('div', { class: 'tile', onclick: () => preview(f, { siblings: media }) }, h('div', { class: 'thumb' }, img || fileIcon(f)), h('div', { class: 'cap', title: f.name }, f.name));
     if (img) lazyThumb(img, f.id, 'small');
     return tile;
-  })));
+  }))));
 }
 
 // ---------- timeline ----------
@@ -1467,26 +1493,24 @@ function foldCompanions(files) {
 
 // In a folder listing every picture of a stack is present: show the cover
 // and keep the rest behind its badge. makeTile turns a file into a tile.
-function stackedTiles(files, makeTile) {
+function* stackedTiles(files, makeTile) {
   const groups = new Map();
   for (const f of files) {
     if (!f.stack) continue;
     if (!groups.has(f.stack.id)) groups.set(f.stack.id, []);
     groups.get(f.stack.id).push(f);
   }
-  const tiles = [];
   const done = new Set();
   for (const f of files) {
     const g = f.stack && groups.get(f.stack.id);
-    if (!g || g.length < 2) { tiles.push(makeTile(f)); continue; }
+    if (!g || g.length < 2) { yield makeTile(f); continue; }
     if (done.has(f.stack.id)) continue;
     done.add(f.stack.id);
     const cover = g.find(m => m.stack.cover) || g[0];
     const tile = makeTile(cover);
     addStackBadge(tile, g.length - 1, async () => g.filter(m => m !== cover).map(makeTile));
-    tiles.push(tile);
+    yield tile;
   }
-  return tiles;
 }
 
 // Every picture with one tag (or of one kind), a page at a time.
@@ -2881,6 +2905,7 @@ async function renderMap(params, main) {
     moved();
   }
   async function fitAll() {
+    if (pl.bounds) { fitBox(...pl.bounds, 11); return; }
     const r = await api('GET', '/map?zoom=2');
     const cs = r.clusters || [];
     if (!cs.length) return;
@@ -3617,7 +3642,7 @@ async function renderActivity(params, main) {
 
 // ---------- settings ----------
 async function renderSettings(params, main) {
-  const st = await api('GET', '/status');
+  const st = await dashboardStatus();
   status = st;
   const ret = st.retention || {};
   const copyBtn = (text) => h('button', { class: 'small', onclick: () => { navigator.clipboard && navigator.clipboard.writeText(text).then(() => toast('Copied')); } }, 'Copy');

@@ -147,6 +147,9 @@ func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 		"countries": list(lib.Countries, len(lib.Countries)), "regions": list(lib.Regions, len(lib.Regions)),
 		"towns": list(lib.Towns, limit), "townCount": len(lib.Towns),
 	}
+	if b, ok := lib.MapBounds(); ok {
+		out["bounds"] = [4]float64{b.West, b.South, b.East, b.North}
+	}
 	if s.MapTiles != nil && s.MapTiles.URL != "" {
 		out["tiles"] = s.MapTiles
 	}
