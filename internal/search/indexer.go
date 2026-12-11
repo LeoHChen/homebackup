@@ -73,7 +73,16 @@ func (ix *Indexer) setProgress(fn func(*Progress)) {
 
 // Run describes files until ctx is done: one pass, then a look for new
 // files every minute. When the model server is away it waits and retries.
+// Faces and the pictures' numbers come from services of their own, so they
+// are done alongside (runLooks) and never wait for a long pass to end.
 func (ix *Indexer) Run(ctx context.Context) {
+	var looks sync.WaitGroup
+	looks.Add(1)
+	go func() {
+		defer looks.Done()
+		ix.runLooks(ctx)
+	}()
+	defer looks.Wait()
 	for {
 		wait := time.Minute
 		if _, err := ix.Pass(ctx); err != nil {
@@ -101,30 +110,23 @@ func (ix *Indexer) Run(ctx context.Context) {
 				wait = time.Second // more to ask about, after a look for new pictures
 			}
 		}
-		// Faces are found by a service of their own, whether or not the
-		// model server is there.
-		if n, left, err := ix.ScanFaces(ctx); err != nil && ctx.Err() == nil {
-			if !errors.Is(err, ErrUnavailable) || !ix.facesAway {
-				ix.Log.Warn("people: cannot look for faces, will retry", "err", err)
-			}
-			ix.facesAway = errors.Is(err, ErrUnavailable)
-		} else {
-			ix.facesAway = false
-			if n > 0 && left > 0 {
-				wait = time.Second
-			}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
-		// So are the pictures' numbers for searching by how they look.
-		if n, left, err := ix.EmbedPictures(ctx); err != nil && ctx.Err() == nil {
-			if !errors.Is(err, ErrUnavailable) || !ix.picturesAway {
-				ix.Log.Warn("picture search: cannot look at pictures, will retry", "err", err)
-			}
-			ix.picturesAway = errors.Is(err, ErrUnavailable)
-		} else {
-			ix.picturesAway = false
-			if n > 0 && left > 0 {
-				wait = time.Second
-			}
+	}
+}
+
+// runLooks sends pictures to the face and picture services until ctx is
+// done: a batch of each, then the next at once while some are left, or a
+// look for new pictures every minute. It works whether or not the model
+// server is there, and while a pass is describing.
+func (ix *Indexer) runLooks(ctx context.Context) {
+	for {
+		wait := time.Minute
+		if ix.lookOnce(ctx) {
+			wait = time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -132,6 +134,30 @@ func (ix *Indexer) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// lookOnce sends one batch to the face service and one to the picture
+// service. It reports whether either has more to do now.
+func (ix *Indexer) lookOnce(ctx context.Context) (more bool) {
+	if n, left, err := ix.ScanFaces(ctx); err != nil && ctx.Err() == nil {
+		if !errors.Is(err, ErrUnavailable) || !ix.facesAway {
+			ix.Log.Warn("people: cannot look for faces, will retry", "err", err)
+		}
+		ix.facesAway = errors.Is(err, ErrUnavailable)
+	} else {
+		ix.facesAway = false
+		more = more || n > 0 && left > 0
+	}
+	if n, left, err := ix.EmbedPictures(ctx); err != nil && ctx.Err() == nil {
+		if !errors.Is(err, ErrUnavailable) || !ix.picturesAway {
+			ix.Log.Warn("picture search: cannot look at pictures, will retry", "err", err)
+		}
+		ix.picturesAway = errors.Is(err, ErrUnavailable)
+	} else {
+		ix.picturesAway = false
+		more = more || n > 0 && left > 0
+	}
+	return more
 }
 
 // Pass describes every file changed since the last completed pass and
